@@ -1,0 +1,69 @@
+//! Formatação de números para a interface, à portuguesa (espaço nos milhares, vírgula decimal).
+
+/// 42318 → "42 318"
+pub fn int(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if n < 0 {
+        out.push('-');
+    }
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Percentagem com uma casa decimal: (1, 8) → "12,5 %". Sem total devolve "—".
+pub fn percent(part: i64, total: i64) -> String {
+    if total <= 0 {
+        return "—".to_string();
+    }
+    format!("{:.1} %", part as f64 * 100.0 / total as f64).replace('.', ",")
+}
+
+/// Milissegundos → "3 h 05 min", "12 min" ou "45 s".
+pub fn duration(ms: i64) -> String {
+    let secs = ms.max(0) / 1000;
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    if h > 0 {
+        format!("{h} h {m:02} min")
+    } else if m > 0 {
+        format!("{m} min")
+    } else {
+        format!("{secs} s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ints() {
+        assert_eq!(int(0), "0");
+        assert_eq!(int(999), "999");
+        assert_eq!(int(1000), "1 000");
+        assert_eq!(int(42318), "42 318");
+        assert_eq!(int(1234567), "1 234 567");
+        assert_eq!(int(-1234), "-1 234");
+    }
+
+    #[test]
+    fn percents() {
+        assert_eq!(percent(1, 8), "12,5 %");
+        assert_eq!(percent(1, 3), "33,3 %");
+        assert_eq!(percent(0, 10), "0,0 %");
+        assert_eq!(percent(5, 0), "—");
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(45_400), "45 s");
+        assert_eq!(duration(12 * 60_000), "12 min");
+        assert_eq!(duration(3 * 3_600_000 + 5 * 60_000), "3 h 05 min");
+        assert_eq!(duration(-5), "0 s");
+    }
+}

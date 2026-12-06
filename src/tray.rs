@@ -16,17 +16,20 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, HMENU, MENU_ITEM_FLAGS,
-    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL,
-    WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, HICON, HMENU,
+    IsDialogMessageW, MENU_ITEM_FLAGS, MF_CHECKED, MF_DEFAULT, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
 };
 
-use crate::{Workers, autostart, hooks, icon, win};
+use crate::{Workers, autostart, hooks, icon, ui, win};
 
+const CLASS: &str = "KeyStatsTray";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_QUIT_REQUEST: u32 = WM_APP + 2;
+/// Abrir a janela principal (enviado também por uma segunda instância do `.exe`).
+const WM_OPEN_REQUEST: u32 = WM_APP + 3;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const TRAY_ID: u32 = 1;
 
@@ -46,8 +49,9 @@ thread_local! {
 
 /// Cria o ícone e corre o loop de mensagens até "Sair". Fecha as threads de recolha
 /// (com o último flush) antes de devolver.
-pub fn run(workers: Workers) -> Result<(), String> {
+pub fn run(workers: Workers, ui_context: ui::Context) -> Result<(), String> {
     *WORKERS.lock().unwrap() = Some(workers);
+    ui::init(ui_context);
     let result = unsafe { create_and_loop() };
     shutdown_workers();
     result
@@ -61,10 +65,20 @@ pub fn request_quit() {
     }
 }
 
+/// Pede à instância que já está a correr para abrir a janela. Devolve `false` se não a
+/// encontrar.
+pub fn open_in_running_instance() -> bool {
+    let class = win::wide(CLASS);
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), ptr::null());
+        !hwnd.is_null() && PostMessageW(hwnd, WM_OPEN_REQUEST, 0, 0) != 0
+    }
+}
+
 unsafe fn create_and_loop() -> Result<(), String> {
     unsafe {
         let hinstance = GetModuleHandleW(ptr::null());
-        let class = win::wide("KeyStatsTray");
+        let class = win::wide(CLASS);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance,
@@ -102,6 +116,11 @@ unsafe fn create_and_loop() -> Result<(), String> {
 
         let mut msg: MSG = mem::zeroed();
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+            // Tab e setas entre os controlos da janela principal.
+            let main = ui::main_window();
+            if !main.is_null() && IsDialogMessageW(main, &msg) != 0 {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -118,10 +137,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_TRAY => {
             // Com NOTIFYICON_VERSION_4, o evento vem na palavra baixa de lParam.
-            // Por agora o clique esquerdo também abre o menu; na fase 4 abre a janela.
-            if let WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT = (lparam & 0xFFFF) as u32 {
-                show_menu(hwnd);
+            match (lparam & 0xFFFF) as u32 {
+                WM_CONTEXTMENU => show_menu(hwnd),
+                NIN_SELECT | NIN_KEYSELECT => ui::open(),
+                _ => {}
             }
+            0
+        }
+        WM_OPEN_REQUEST => {
+            ui::open();
             0
         }
         WM_QUIT_REQUEST => {
@@ -138,6 +162,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DESTROY => {
+            ui::close();
             remove_icon(hwnd);
             unsafe { PostQuitMessage(0) };
             0
@@ -158,8 +183,7 @@ fn show_menu(hwnd: HWND) {
 
     let cmd = unsafe {
         let menu = CreatePopupMenu();
-        // A janela principal chega na fase 4.
-        append(menu, MF_STRING | MF_GRAYED, ID_OPEN, "Abrir");
+        append(menu, MF_STRING | MF_DEFAULT, ID_OPEN, "Abrir");
         append(menu, MF_STRING | checked(paused), ID_PAUSE, "Pausar recolha");
         append(menu, MF_STRING | checked(autostart_on), ID_AUTOSTART, "Arrancar com o Windows");
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
@@ -184,6 +208,7 @@ fn show_menu(hwnd: HWND) {
     };
 
     match cmd {
+        ID_OPEN => ui::open(),
         ID_PAUSE => {
             hooks::set_paused(!paused);
             update_icon(hwnd);

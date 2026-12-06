@@ -16,6 +16,7 @@ mod hooks;
 mod icon;
 mod keys;
 mod tray;
+mod ui;
 mod win;
 
 use std::path::PathBuf;
@@ -97,7 +98,10 @@ fn main() {
         unsafe { AllocConsole() };
     }
     if !args.custom_db && win::already_running("Local\\KeyStats") {
-        win::message_box("O KeyStats já está a correr (ícone na bandeja).", false);
+        // Abrir o .exe outra vez abre a janela da instância que já está a correr.
+        if !tray::open_in_running_instance() {
+            win::message_box("O KeyStats já está a correr (ícone na bandeja).", false);
+        }
         return;
     }
     unsafe { SetConsoleCtrlHandler(Some(on_console_ctrl), 1) };
@@ -120,6 +124,7 @@ fn main() {
 
     let (tx, rx) = mpsc::channel();
     let quit_tx = tx.clone();
+    let ui_context = ui::Context { db_path: args.db_path.clone(), tx: tx.clone() };
 
     let debug = args.debug;
     let aggregator = thread::Builder::new()
@@ -138,7 +143,7 @@ fn main() {
         })
         .expect("não foi possível criar a thread dos hooks");
 
-    if let Err(e) = tray::run(Workers { hooks, aggregator, quit_tx }) {
+    if let Err(e) = tray::run(Workers { hooks, aggregator, quit_tx }, ui_context) {
         eprintln!("erro na bandeja: {e}");
         win::message_box(&format!("Não foi possível criar o ícone na bandeja: {e}"), true);
     }

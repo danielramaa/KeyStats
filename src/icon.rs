@@ -12,7 +12,11 @@ const KEY: u32 = 0xFFFF_FFFF;
 
 /// Cria o ícone ao tamanho dos ícones pequenos do sistema (depende do DPI).
 pub fn make(paused: bool) -> HICON {
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as usize;
+    make_sized(unsafe { GetSystemMetrics(SM_CXSMICON) }, paused)
+}
+
+pub fn make_sized(size: i32, paused: bool) -> HICON {
+    let size = size.clamp(16, 256) as usize;
     let px = pixels(size, paused);
     // Máscara monocromática vazia: a transparência vem do canal alfa. Linhas alinhadas a 16 bits.
     let mask = vec![0u8; size.div_ceil(16) * 2 * size];

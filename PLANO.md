@@ -17,7 +17,7 @@ App Windows que corre 24h na bandeja e recolhe **estatísticas agregadas** de te
 | Linguagem | Rust (stable), alvo `x86_64-pc-windows-msvc` |
 | API Windows | crate `windows-sys` (FFI direto: hooks, processos, registo) |
 | Bandeja | Win32 direto (`Shell_NotifyIconW`, janela invisível, menu de contexto) |
-| Interface | crate `native-windows-gui` (NWG) ou Win32 direto: decidir na fase 4. A bandeja funciona com qualquer das duas. |
+| Interface | Win32 direto (`windows-sys`): botões, combo, ListView (comctl32 v6) e áreas desenhadas em GDI. O NWG ficou de fora porque já não tem manutenção, usa o crate antigo `winapi` e os heatmaps são desenhados à mão de qualquer forma. |
 | Base de dados | crate `rusqlite` com feature `bundled`, modo WAL |
 | Desenho | GDI (double buffering com `CreateCompatibleDC`) |
 
@@ -166,14 +166,15 @@ KeyStats/
     icon.rs             → ícone desenhado em código (azul / cinzento em pausa)
     win.rs              → utilitários Win32 (strings UTF-16, MessageBox, instância única)
     ui/
-      mod.rs            → janela principal, botões de vista, combo de período, layout
-      tray.rs           → ícone e menu da bandeja
-      keyboard_view.rs  → heatmap do teclado + painel Estatística
-      mouse_view.rs     → heatmap do ecrã + painel Estatística
-      activity_view.rs  → grelha 7×24 + painel Estatística
-      apps_view.rs      → lista de aplicações + painel Estatística
-      stats_panel.rs    → painel da direita (labels + ListViews), partilhado pelas vistas
-      heat.rs           → escala de cores e utilitários GDI
+      mod.rs            → janela principal: botões de vista, período, layout, DPI, refresh
+      canvas.rs         → área do visual (GDI com double buffering)
+      list.rs           → ListView em modo relatório (painel e tabelas)
+      format.rs         → números à portuguesa (42 318, 6,2 %, 3 h 05 min)
+      keyboard_view.rs  → heatmap do teclado + linhas do painel        (fase 5)
+      mouse_view.rs     → heatmap do ecrã + linhas do painel           (fase 6)
+      activity_view.rs  → grelha 7×24 + linhas do painel               (fase 7)
+      apps_view.rs      → lista de aplicações + linhas do painel       (fase 8)
+      heat.rs           → escala de cores                              (fase 5)
       layout_pt.rs      → teclado PT-PT ISO: (scancode, legenda, x, y, largura, altura)
 ```
 
@@ -220,8 +221,7 @@ Cada fase acaba com algo que funciona e se pode testar.
 - Para inspecionar a base de dados real: `sqlite3 %LOCALAPPDATA%\KeyStats\stats.db`.
 
 ### Fase 3 — Bandeja ✅ (falta o teste de um dia)
-- `tray.rs`: ícone com o menu Abrir (desativado até à fase 4) · Pausar recolha · Arrancar com
-  o Windows · Sair. Por agora, os cliques esquerdo e direito abrem os dois o menu.
+- `tray.rs`: ícone com o menu Abrir · Pausar recolha · Arrancar com o Windows · Sair.
 - A janela invisível é de topo (não "message-only"), para receber:
   - `WM_ENDSESSION`: para a recolha e faz o flush antes de o Windows terminar o processo;
   - `TaskbarCreated`: volta a pôr o ícone se o Explorer reiniciar ou arrancar depois de nós.
@@ -243,13 +243,28 @@ Cada fase acaba com algo que funciona e se pode testar.
 - Nota: o Windows 11 põe ícones novos no menu de ícones ocultos (^). Para o ter sempre
   visível, arrasta-o para a barra.
 
-### Fase 4 — Janela base
-- Janela principal com os quatro botões de vista, o combo de período, uma área de visual vazia
-  e o painel Estatística vazio (ver [Interface](#interface)).
-- Layout ao redimensionar: o visual estica e o painel tem largura fixa.
-- O X esconde a janela e só "Sair" na bandeja termina a app.
-- **Pronto quando:** trocar entre as vistas funciona, e abrir e fechar a janela 20 vezes
-  não faz a memória crescer.
+### Fase 4 — Janela base ✅
+- Janela principal com os quatro botões de vista, o combo de período (Hoje / 7 dias /
+  30 dias / Sempre), a área do visual (por agora diz o que vai mostrar) e o painel Estatística.
+- O painel já mostra os totais do período: teclas, caracteres, backspace (%), cliques,
+  scroll, distância do rato em px e tempo ativo. Nas fases seguintes cada vista mostra as
+  suas próprias linhas.
+- Ao abrir, ao mudar de período e a cada 60 s, a janela pede um flush ao agregador
+  (`Msg::Flush`, espera no máximo 0,5 s) e lê com uma ligação própria (WAL).
+- Períodos por meia-noite local, calculados pelo SQLite (`'localtime', 'start of day'`).
+- Layout ao redimensionar (o visual estica e o painel tem 300 px), tamanho mínimo, fonte do
+  sistema e `WM_DPICHANGED` (mudar de monitor com outra escala). Tab e setas funcionam
+  (`IsDialogMessageW`).
+- O X **destrói** a janela (fonte, controlos, ligação à base de dados) e a app continua na
+  bandeja. A vista e o período mantêm-se ao reabrir.
+- Bandeja: clique esquerdo abre a janela, direito mostra o menu, e "Abrir" é a opção por
+  omissão. Abrir o `.exe` uma segunda vez abre a janela da instância que já corre.
+- 22 testes (+ períodos, resumo e formatação).
+- **Verificado** (release, capturas com `PrintWindow`): os botões mudam a vista, o período
+  muda os números, as teclas injetadas aparecem logo ao abrir (flush a pedido) e a vista e o
+  período mantêm-se ao reabrir. **20 aberturas sem fugas:** GDI 21 e USER 18 iguais do
+  1.º ao 20.º ciclo, memória privada de 2,27 para 2,36 MB. A segunda instância abre a janela
+  e termina. `.exe` com 1,40 MB.
 
 ### Fase 5 — Vista Teclado
 - `layout_pt.rs` com o teclado PT-PT completo (incluindo o numérico).

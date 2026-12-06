@@ -87,6 +87,26 @@ pub struct Db {
     conn: Connection,
 }
 
+/// Início de um período: a meia-noite local em Unix time e o dia (AAAAMMDD) correspondente.
+/// `ts = 0, day = 0` é "desde sempre".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeriodStart {
+    pub ts: i64,
+    pub day: u32,
+}
+
+/// Totais de um período, para o painel Estatística.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub keys: i64,
+    pub chars: i64,
+    pub backspaces: i64,
+    pub clicks: i64,
+    pub distance_px: f64,
+    pub scroll_ticks: f64,
+    pub active_ms: i64,
+}
+
 impl Db {
     /// `%LOCALAPPDATA%\KeyStats\stats.db`
     pub fn default_path() -> PathBuf {
@@ -203,6 +223,43 @@ impl Db {
         tx.commit()
     }
 
+    /// `Some(0)` é hoje, `Some(6)` são os últimos 7 dias (incluindo hoje), `None` é sempre.
+    pub fn period_start(&self, days_back: Option<u32>) -> rusqlite::Result<PeriodStart> {
+        let Some(n) = days_back else {
+            return Ok(PeriodStart { ts: 0, day: 0 });
+        };
+        // O SQLite converte com o fuso horário do Windows, incluindo a hora de verão.
+        self.conn.query_row(
+            "SELECT CAST(strftime('%s', 'now', 'localtime', 'start of day', ?1, 'utc') AS INTEGER),
+                    CAST(strftime('%Y%m%d', 'now', 'localtime', 'start of day', ?1) AS INTEGER)",
+            [format!("-{n} days")],
+            |r| Ok(PeriodStart { ts: r.get(0)?, day: r.get(1)? }),
+        )
+    }
+
+    pub fn summary(&self, p: PeriodStart) -> rusqlite::Result<Summary> {
+        let mut s = Summary::default();
+        (s.keys, s.chars, s.backspaces, s.clicks) = self.conn.query_row(
+            "SELECT COALESCE(SUM(keys), 0), COALESCE(SUM(chars), 0),
+                    COALESCE(SUM(backspaces), 0), COALESCE(SUM(clicks), 0)
+             FROM activity WHERE minute_ts >= ?1",
+            [p.ts],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        (s.distance_px, s.scroll_ticks) = self.conn.query_row(
+            "SELECT COALESCE(SUM(distance_px), 0.0), COALESCE(SUM(scroll_ticks), 0.0)
+             FROM mouse_stats WHERE hour_ts >= ?1",
+            [p.ts],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        s.active_ms = self.conn.query_row(
+            "SELECT COALESCE(SUM(active_ms), 0) FROM app_stats WHERE day >= ?1",
+            [p.day],
+            |r| r.get(0),
+        )?;
+        Ok(s)
+    }
+
     pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
@@ -289,6 +346,35 @@ mod tests {
 
         db.set_setting("excluded_apps", " Foo.EXE, ,bar.exe ").unwrap();
         assert_eq!(db.excluded_apps(), vec!["foo.exe", "bar.exe"]);
+    }
+
+    #[test]
+    fn summary_sums_everything_since_start() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.write(&sample()).unwrap();
+        let all = PeriodStart { ts: 0, day: 0 };
+        let s = db.summary(all).unwrap();
+        assert_eq!((s.keys, s.chars, s.backspaces, s.clicks), (7, 6, 1, 4));
+        assert_eq!((s.distance_px, s.scroll_ticks, s.active_ms), (10.5, 1.5, 1500));
+
+        // Um período que começa depois dos dados não tem nada.
+        let later = PeriodStart { ts: 7200, day: 20261207 };
+        assert_eq!(db.summary(later).unwrap(), Summary::default());
+    }
+
+    #[test]
+    fn period_start_is_local_midnight() {
+        let db = Db::open_in_memory().unwrap();
+        let now = crate::aggregator::TimeKey::now();
+        let today = db.period_start(Some(0)).unwrap();
+        assert_eq!(today.day, now.day);
+        let since = now.unix_ms / 1000 - today.ts;
+        assert!((0..=25 * 3600).contains(&since), "meia-noite há {since} s");
+
+        let week = db.period_start(Some(6)).unwrap();
+        assert!(week.day < today.day);
+        assert!((6 * 86400 - 3600..=6 * 86400 + 3600).contains(&(today.ts - week.ts)));
+        assert_eq!(db.period_start(None).unwrap(), PeriodStart { ts: 0, day: 0 });
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::mem;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
@@ -49,6 +49,8 @@ pub enum Msg {
     Input(Event),
     /// Pausa ou retoma: o intervalo até ao próximo input não conta como tempo ativo.
     ResetIdle,
+    /// Grava já (a janela vai ler a base de dados) e responde pelo canal.
+    Flush(Sender<()>),
     Quit,
 }
 
@@ -372,6 +374,10 @@ pub fn run(rx: Receiver<Msg>, mut db: Option<Db>, debug: bool) {
         match rx.recv_timeout(wait) {
             Ok(Msg::Input(ev)) => agg.apply(ev, TimeKey::now()),
             Ok(Msg::ResetIdle) => agg.last_input_ms = None,
+            Ok(Msg::Flush(ack)) => {
+                flush(&mut agg, &mut db, debug);
+                let _ = ack.send(());
+            }
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
