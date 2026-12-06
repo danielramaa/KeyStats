@@ -35,6 +35,15 @@ pub fn position(value: i64, max: i64, log: bool) -> f32 {
     t.clamp(0.0, 1.0) as f32
 }
 
+/// Como `position`, para valores contínuos (densidades suavizadas).
+pub fn position_f(value: f32, max: f32, log: bool) -> f32 {
+    if value <= 0.0 || max <= 0.0 {
+        return 0.0;
+    }
+    let t = if log { value.ln_1p() / max.ln_1p() } else { value / max };
+    t.clamp(0.0, 1.0)
+}
+
 /// Valor que corresponde a uma posição da escala (para as etiquetas da legenda).
 pub fn value_at(t: f32, max: i64, log: bool) -> i64 {
     let v = if log {

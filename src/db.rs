@@ -108,6 +108,15 @@ pub struct Typing {
     pub peak_chars: i64,
 }
 
+/// Totais do rato num período, a partir de `mouse_stats`.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct MouseTotals {
+    pub distance_px: f64,
+    pub scroll_ticks: f64,
+    /// Indexado como `Button`: esquerdo, direito, meio, X1, X2.
+    pub clicks: [i64; 5],
+}
+
 /// Totais de um período, para o painel Estatística.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct Summary {
@@ -324,6 +333,32 @@ impl Db {
             .optional()
     }
 
+    /// Cliques por célula de 16 px: (botão, bx, by, contagem).
+    pub fn click_bins(&self, p: PeriodStart) -> rusqlite::Result<Vec<(u8, i32, i32, i64)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT button, bx, by, SUM(count) FROM click_bins WHERE day >= ?1
+             GROUP BY button, bx, by",
+        )?;
+        st.query_map([p.day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
+    }
+
+    pub fn mouse_totals(&self, p: PeriodStart) -> rusqlite::Result<MouseTotals> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(distance_px), 0.0), COALESCE(SUM(scroll_ticks), 0.0),
+                    COALESCE(SUM(left), 0), COALESCE(SUM(right), 0), COALESCE(SUM(middle), 0),
+                    COALESCE(SUM(x1), 0), COALESCE(SUM(x2), 0)
+             FROM mouse_stats WHERE hour_ts >= ?1",
+            [p.ts],
+            |r| {
+                Ok(MouseTotals {
+                    distance_px: r.get(0)?,
+                    scroll_ticks: r.get(1)?,
+                    clicks: [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?],
+                })
+            },
+        )
+    }
+
     pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
@@ -454,6 +489,25 @@ mod tests {
         let (_, n) = db.key_peak_hour(0x2E, all).unwrap().unwrap();
         assert_eq!(n, 5);
         assert_eq!(db.key_peak_hour(0x01, all).unwrap(), None);
+    }
+
+    #[test]
+    fn mouse_queries() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut d = sample();
+        d.clicks.insert((20261206, Button::Left, 10, 5), 2);
+        d.clicks.insert((20261205, Button::Left, 10, 5), 7);
+        db.write(&d).unwrap();
+
+        let all = PeriodStart { ts: 0, day: 0 };
+        let mut bins = db.click_bins(all).unwrap();
+        bins.sort();
+        // O mesmo botão e célula em dias diferentes soma-se.
+        assert_eq!(bins, vec![(0, 10, 5, 9), (1, -1, 1, 3)]);
+        assert_eq!(db.click_bins(PeriodStart { ts: 0, day: 20261206 }).unwrap().len(), 2);
+
+        let m = db.mouse_totals(all).unwrap();
+        assert_eq!((m.distance_px, m.scroll_ticks, m.clicks), (10.5, 1.5, [1, 3, 0, 0, 1]));
     }
 
     #[test]

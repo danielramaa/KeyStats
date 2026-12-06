@@ -32,6 +32,18 @@ pub fn compact(n: i64) -> String {
     }
 }
 
+/// Distância: "8,5 m", "456 m" ou "1,23 km".
+pub fn metres(m: f64) -> String {
+    let s = if m < 10.0 {
+        format!("{m:.1} m")
+    } else if m < 1000.0 {
+        format!("{m:.0} m")
+    } else {
+        format!("{:.2} km", m / 1000.0)
+    };
+    s.replace('.', ",")
+}
+
 /// Percentagem com uma casa decimal: (1, 8) → "12,5 %". Sem total devolve "—".
 pub fn percent(part: i64, total: i64) -> String {
     if total <= 0 {
@@ -73,6 +85,13 @@ mod tests {
         assert_eq!(compact(9_100), "9,1 mil");
         assert_eq!(compact(12_403), "12 mil");
         assert_eq!(compact(1_234_567), "1,2 M");
+    }
+
+    #[test]
+    fn distances() {
+        assert_eq!(metres(8.54), "8,5 m");
+        assert_eq!(metres(456.2), "456 m");
+        assert_eq!(metres(1234.0), "1,23 km");
     }
 
     #[test]

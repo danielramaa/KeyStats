@@ -109,8 +109,14 @@ usadas nela.
   desktop, etc.): ignorados por omissão, com opção para os contar.
 - **App em foco:** `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` → PID → `QueryFullProcessImageNameW`
   → só o nome do `.exe`. Cache por PID.
-- **Heatmap dos cliques:** grelha de 16×16 px em coordenadas do ecrã virtual. A configuração
-  dos monitores (`EnumDisplayMonitors`) é guardada para desenhar os contornos.
+- **Heatmap dos cliques:** grelha de 16×16 px em coordenadas do ecrã virtual. Os contornos
+  são os dos monitores ligados **agora** (`EnumDisplayMonitors` ao abrir a vista e em
+  `WM_DISPLAYCHANGE`). A tabela `monitors` existe mas não é usada. Cliques de uma configuração
+  antiga que caiam fora dos monitores atuais aparecem à mesma e contam como "Fora dos
+  monitores atuais".
+- **Distância em metros:** mm/px do monitor principal (`GetDeviceCaps(HORZSIZE / HORZRES)`,
+  que vem do EDID), com 96 DPI como reserva. A distância só é guardada em píxeis, por isso
+  com monitores de densidades diferentes o valor é aproximado.
 - **Escrita com UPSERT:**
   `INSERT ... ON CONFLICT DO UPDATE SET count = count + excluded.count`.
 - **Desligar o PC:** flush em `WM_QUERYENDSESSION`/`WM_ENDSESSION` e ao sair pela bandeja.
@@ -170,12 +176,14 @@ KeyStats/
       canvas.rs         → área do visual (GDI com double buffering)
       list.rs           → ListView em modo relatório (painel e tabelas)
       format.rs         → números à portuguesa (42 318, 6,2 %, 3 h 05 min)
-      keyboard_view.rs  → heatmap do teclado + linhas do painel        (fase 5)
-      mouse_view.rs     → heatmap do ecrã + linhas do painel           (fase 6)
+      draw.rs           → texto, legenda e tooltip partilhados pelos heatmaps
+      heat.rs           → escala de cores
+      keyboard_view.rs  → heatmap do teclado + linhas do painel
+      layout_pt.rs      → teclado PT-PT ISO: (scancode, legenda, x, y, largura, altura)
+      monitors.rs       → monitores ligados e mm por píxel
+      mouse_view.rs     → heatmap dos cliques + linhas do painel
       activity_view.rs  → grelha 7×24 + linhas do painel               (fase 7)
       apps_view.rs      → lista de aplicações + linhas do painel       (fase 8)
-      heat.rs           → escala de cores                              (fase 5)
-      layout_pt.rs      → teclado PT-PT ISO: (scancode, legenda, x, y, largura, altura)
 ```
 
 ## Fases
@@ -296,10 +304,31 @@ Cada fase acaba com algo que funciona e se pode testar.
 - Por testar à mão: o tooltip e o contorno ao passar o rato (não dá para simular sem mexer
   no teu cursor) e o redimensionar ao vivo.
 
-### Fase 6 — Vista Rato
-- Heatmap dos cliques sobre os contornos dos monitores, com blur simples sobre a grelha.
-- Painel: filtro por botão (esquerdo / direito / meio / todos), distância em metros
-  (a partir do DPI do monitor), scroll e cliques por botão.
+### Fase 6 — Vista Rato ✅ (falta testar o tooltip à mão)
+- `mouse_view.rs`: os monitores aparecem como retângulos neutros com o nome ("Monitor 1
+  (principal)") e a mancha dos cliques fica por cima.
+  - A grelha de 16 px cobre os monitores e todos os cliques. Leva blur de caixa (raio 2,
+    duas passagens ≈ gaussiana), normalizado para um clique isolado valer 1.
+  - Desenho: cada píxel amostra a grelha com interpolação bilinear num DIB de 32 bits,
+    aplicado com `AlphaBlend`. A cor é a mesma rampa azul, e o alfa entra suavemente a partir
+    de 0,15 cliques por célula, para não haver bordas duras.
+  - Legenda "menos → mais cliques". A densidade suavizada não é uma contagem, por isso a
+    legenda não tem números.
+  - Tooltip com os cliques reais numa zona de 48×48 px à volta do rato.
+- Filtro "Botões:" na barra de cima (Todos / Esquerdo / Direito / Meio / Laterais), só
+  visível na vista Rato. Muda a mancha e a divisão por monitor sem voltar a ler a base de
+  dados. A escala logarítmica também se aplica aqui.
+- Painel: **Resumo** (cliques, distância em metros, scroll), **Cliques por botão** (com %) e
+  **Por monitor** (do filtro atual, mais "Fora dos monitores atuais" se houver).
+- O resumo das outras vistas também passou a mostrar a distância em metros.
+- `draw.rs`: a legenda, o tooltip e o texto passaram a ser partilhados com a vista Teclado.
+- Largura mínima da janela: 1040 px (para o filtro de botões caber).
+- 37 testes (+ blur, amostragem, limites, alfa pré-multiplicado, consultas, monitores reais).
+- **Verificado** com cerca de 4 mil cliques sintéticos em zonas típicas (barra de tarefas,
+  separadores, botão de fechar, conteúdo). As capturas mostram as manchas nos sítios certos,
+  e o filtro "Direito" mostra só esses cliques (260, 100 % no monitor 1). A distância bate
+  com 0,233 mm/px (27" a 2560×1440).
+- Por testar à mão: o tooltip, e um segundo monitor ligado (só há um aqui).
 
 ### Fase 7 — Vista Atividade
 - Grelha de 7×24 (dia da semana × hora) com intensidade, desenhada em GDI.

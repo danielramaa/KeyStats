@@ -4,21 +4,19 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use windows_sys::Win32::Foundation::{POINT, RECT, SIZE};
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CreateFontW, CreatePen, DC_BRUSH, DC_PEN, DEFAULT_CHARSET, DRAW_TEXT_FORMAT,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    DeleteObject, DrawTextW, FW_NORMAL, FillRect, GetStockObject,
-    GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ, NULL_BRUSH, NULL_PEN, PS_SOLID, Polygon, RoundRect,
-    SelectObject, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor, TRANSPARENT,
+    CreatePen, DC_BRUSH, DT_CENTER, DeleteObject, FW_NORMAL, GetStockObject, HDC, HFONT, HGDIOBJ,
+    NULL_BRUSH, NULL_PEN, PS_SOLID, Polygon, RoundRect, SelectObject, SetBkMode, SetDCBrushColor,
+    SetTextColor, TRANSPARENT,
 };
 
+use super::draw::{self, LegendScale};
 use super::layout_pt::{self, HEIGHT, ISO_ENTER, ISO_ENTER_NOTCH, Key, WIDTH};
 use super::list::{Group, row};
 use super::{format, heat, px};
 use crate::db::{Db, PeriodStart, Typing};
 use crate::keys;
-use crate::win::wide;
 
 /// Um minuto conta como "a escrever" com pelo menos 25 caracteres (5 palavras).
 const TYPING_MINUTE_CHARS: i64 = 25;
@@ -188,49 +186,6 @@ fn iso_enter_shape(g: Geometry, k: &Key, gap: f32) -> ([POINT; 6], RECT) {
     (points, RECT { bottom: notch_y, ..r })
 }
 
-fn create_font(height: i32, weight: i32) -> HFONT {
-    let face = wide("Segoe UI");
-    unsafe {
-        CreateFontW(
-            -height.max(1),
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            face.as_ptr(),
-        )
-    }
-}
-
-fn draw_text(hdc: HDC, text: &str, rc: &RECT, align: DRAW_TEXT_FORMAT) {
-    let text = wide(text);
-    let mut rc = *rc;
-    let flags = align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-    unsafe { DrawTextW(hdc, text.as_ptr(), -1, &mut rc, flags) };
-}
-
-fn text_size(hdc: HDC, text: &str) -> SIZE {
-    let w: Vec<u16> = text.encode_utf16().collect();
-    let mut size = SIZE { cx: 0, cy: 0 };
-    unsafe { GetTextExtentPoint32W(hdc, w.as_ptr(), w.len() as i32, &mut size) };
-    size
-}
-
-fn fill(hdc: HDC, rc: &RECT, hex: u32) {
-    unsafe {
-        SetDCBrushColor(hdc, heat::rgb(hex));
-        FillRect(hdc, rc, GetStockObject(DC_BRUSH));
-    }
-}
-
 /// Desenha o teclado, a legenda e o tooltip em `hdc` (o buffer da área do visual).
 pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
     let pad = px(16) as f32;
@@ -250,8 +205,8 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
     GEOMETRY.set(Some(g));
 
     DATA.with_borrow(|d| unsafe {
-        let label_font = create_font((unit * 0.30) as i32, FW_NORMAL as i32);
-        let count_font = create_font((unit * 0.22) as i32, FW_NORMAL as i32);
+        let label_font = draw::create_font((unit * 0.30) as i32, FW_NORMAL as i32);
+        let count_font = draw::create_font((unit * 0.22) as i32, FW_NORMAL as i32);
         SetBkMode(hdc, TRANSPARENT as i32);
         let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
         let old_brush = SelectObject(hdc, GetStockObject(DC_BRUSH));
@@ -286,13 +241,13 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
             if two_lines && count > 0 {
                 let mid = text_rc.top + (text_rc.bottom - text_rc.top) * 55 / 100;
                 SelectObject(hdc, label_font);
-                draw_text(hdc, key.label, &RECT { bottom: mid, ..text_rc }, DT_CENTER);
+                draw::text(hdc, key.label, &RECT { bottom: mid, ..text_rc }, DT_CENTER);
                 SelectObject(hdc, count_font);
                 let count_rc = RECT { top: mid, bottom: text_rc.bottom - px(2), ..text_rc };
-                draw_text(hdc, &format::compact(count), &count_rc, DT_CENTER);
+                draw::text(hdc, &format::compact(count), &count_rc, DT_CENTER);
             } else {
                 SelectObject(hdc, label_font);
-                draw_text(hdc, key.label, &text_rc, DT_CENTER);
+                draw::text(hdc, key.label, &text_rc, DT_CENTER);
             }
         }
 
@@ -331,44 +286,15 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
 
 /// Legenda por baixo do teclado: "Sem uso" e a barra da escala com 3 valores.
 fn legend(hdc: HDC, g: Geometry, max: i64, log: bool) {
-    let mut x = g.x0.round() as i32;
+    let x = g.x0.round() as i32;
     let y = (g.y0 + g.unit * HEIGHT).round() as i32 + px(14);
-    let sw = px(12);
-    let text_h = text_size(hdc, "0").cy;
-    unsafe { SetTextColor(hdc, heat::rgb(heat::TEXT_SECONDARY)) };
-
-    fill(hdc, &RECT { left: x, top: y, right: x + sw, bottom: y + sw }, heat::ZERO);
-    x += sw + px(6);
-    let none = "Sem uso";
-    let none_w = text_size(hdc, none).cx;
-    draw_text(hdc, none, &RECT { left: x, top: y - px(4), right: x + none_w, bottom: y + sw + px(4) }, DT_LEFT);
-    x += none_w + px(24);
-
-    if max <= 0 {
-        let msg = "Sem teclas registadas neste período";
-        let w = text_size(hdc, msg).cx;
-        draw_text(hdc, msg, &RECT { left: x, top: y - px(4), right: x + w, bottom: y + sw + px(4) }, DT_LEFT);
-        return;
-    }
-
-    // Barra da escala, em degraus finos.
-    let bar_w = px(220);
-    let steps = 64;
-    for i in 0..steps {
-        let left = x + bar_w * i / steps;
-        let right = x + bar_w * (i + 1) / steps;
-        let t = i as f32 / (steps - 1) as f32;
-        fill(hdc, &RECT { left, top: y, right, bottom: y + sw }, heat::color(t));
-    }
-    let labels_rc = RECT { left: x, top: y + sw + px(2), right: x + bar_w, bottom: y + sw + px(2) + text_h };
-    draw_text(hdc, "1", &labels_rc, DT_LEFT);
-    draw_text(hdc, &format::int(heat::value_at(0.5, max, log).max(1)), &labels_rc, DT_CENTER);
-    draw_text(hdc, &format::int(max), &labels_rc, DT_RIGHT);
-
-    let scale = if log { "escala logarítmica" } else { "escala linear" };
-    let x = x + bar_w + px(12);
-    let w = text_size(hdc, scale).cx;
-    draw_text(hdc, scale, &RECT { left: x, top: y - px(4), right: x + w, bottom: y + sw + px(4) }, DT_LEFT);
+    let scale = (max > 0).then(|| LegendScale {
+        left: "1".into(),
+        mid: format::int(heat::value_at(0.5, max, log).max(1)),
+        right: format::int(max),
+        log,
+    });
+    draw::legend(hdc, x, y, "Sem uso", scale, "Sem teclas registadas neste período");
 }
 
 /// Caixa junto ao rato com o nome da tecla e a contagem.
@@ -380,20 +306,5 @@ fn tooltip(hdc: HDC, rc: &RECT, d: &Data) {
     } else {
         format!("{} · sem uso", label(key))
     };
-    let size = text_size(hdc, &text);
-    let (w, h) = (size.cx + px(16), size.cy + px(10));
-    // Abaixo e à direita do rato, sem sair da área.
-    let left = (mx + px(14)).min(rc.right - w - px(2)).max(px(2));
-    let top = if my + px(20) + h > rc.bottom { my - h - px(8) } else { my + px(20) };
-    let r = RECT { left, top, right: left + w, bottom: top + h };
-    unsafe {
-        SelectObject(hdc, GetStockObject(DC_BRUSH));
-        let prev_pen = SelectObject(hdc, GetStockObject(DC_PEN));
-        SetDCBrushColor(hdc, heat::rgb(heat::SURFACE));
-        SetDCPenColor(hdc, heat::rgb(heat::TEXT_SECONDARY));
-        RoundRect(hdc, r.left, r.top, r.right, r.bottom, px(6), px(6));
-        SelectObject(hdc, prev_pen);
-        SetTextColor(hdc, heat::rgb(heat::TEXT_PRIMARY));
-    }
-    draw_text(hdc, &text, &r, DT_CENTER);
+    draw::tooltip(hdc, rc, mx, my, &text);
 }

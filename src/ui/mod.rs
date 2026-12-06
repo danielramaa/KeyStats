@@ -6,11 +6,14 @@
 //! Tudo corre na thread da UI (a mesma da bandeja), por isso o estado vive em `thread_local`.
 
 mod canvas;
+mod draw;
 mod format;
 mod heat;
 mod keyboard_view;
 mod layout_pt;
 mod list;
+mod monitors;
+mod mouse_view;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -38,7 +41,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, MoveWindow, NONCLIENTMETRICSW, RegisterClassW, SM_CXICON, SM_CXSMICON,
     SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SystemParametersInfoW, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETFONT, WM_SETICON,
+    WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETFONT, WM_SETICON,
     WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_OVERLAPPEDWINDOW,
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
@@ -55,6 +58,7 @@ const SS_CENTERIMAGE: u32 = 0x200;
 const ID_VIEW_FIRST: usize = 100;
 const ID_PERIOD: usize = 110;
 const ID_LOG_SCALE: usize = 111;
+const ID_BUTTONS: usize = 112;
 const REFRESH_TIMER: usize = 1;
 /// Enquanto a janela está aberta, os números atualizam-se sozinhos.
 const REFRESH_MS: u32 = 60_000;
@@ -81,7 +85,7 @@ impl View {
 
     /// Vistas com heatmap, onde a escala logarítmica faz sentido.
     fn has_heatmap(self) -> bool {
-        matches!(self, View::Keyboard)
+        matches!(self, View::Keyboard | View::Mouse)
     }
 }
 
@@ -99,6 +103,8 @@ pub struct Context {
 struct Controls {
     main: HWND,
     views: [HWND; 4],
+    buttons_label: HWND,
+    buttons: HWND,
     log_scale: HWND,
     period_label: HWND,
     period: HWND,
@@ -111,6 +117,8 @@ impl Controls {
     const NONE: Controls = Controls {
         main: ptr::null_mut(),
         views: [ptr::null_mut(); 4],
+        buttons_label: ptr::null_mut(),
+        buttons: ptr::null_mut(),
         log_scale: ptr::null_mut(),
         period_label: ptr::null_mut(),
         period: ptr::null_mut(),
@@ -121,6 +129,8 @@ impl Controls {
 
     fn children(&self) -> impl Iterator<Item = HWND> {
         let fixed = [
+            self.buttons_label,
+            self.buttons,
             self.log_scale,
             self.period_label,
             self.period,
@@ -260,7 +270,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mmi = unsafe { &mut *(lparam as *mut MINMAXINFO) };
             // Largura mínima para a barra de cima caber sem sobreposições.
             let dpi = DPI.get();
-            mmi.ptMinTrackSize = POINT { x: scale(880, dpi), y: scale(480, dpi) };
+            mmi.ptMinTrackSize = POINT { x: scale(1040, dpi), y: scale(480, dpi) };
+            0
+        }
+        WM_DISPLAYCHANGE => {
+            // Monitor ligado, desligado ou com outra resolução: os contornos mudaram.
+            if VIEW.get() == View::Mouse {
+                reload();
+            }
             0
         }
         WM_DPICHANGED => {
@@ -331,12 +348,21 @@ fn on_create(hwnd: HWND) {
             let style = WS_TABSTOP | group | (BS_AUTORADIOBUTTON | BS_PUSHLIKE) as u32;
             c.views[i] = child(hwnd, hinstance, "BUTTON", view.label(), style, ID_VIEW_FIRST + i);
         }
+        // Filtro de botões (só na vista Rato).
+        c.buttons_label = child(hwnd, hinstance, "STATIC", "Botões:", SS_RIGHT | SS_CENTERIMAGE, 0);
+        let combo_style = WS_TABSTOP | WS_GROUP | WS_VSCROLL | CBS_DROPDOWNLIST as u32;
+        c.buttons = child(hwnd, hinstance, "COMBOBOX", "", combo_style, ID_BUTTONS);
+        for (label, _) in mouse_view::FILTERS {
+            let text = win::wide(label);
+            SendMessageW(c.buttons, CB_ADDSTRING, 0, text.as_ptr() as isize);
+        }
+        SendMessageW(c.buttons, CB_SETCURSEL, mouse_view::filter(), 0);
+
         let check_style = WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX as u32;
         c.log_scale = child(hwnd, hinstance, "BUTTON", "Escala logarítmica", check_style, ID_LOG_SCALE);
         let checked = if LOG_SCALE.get() { BST_CHECKED } else { 0 };
         SendMessageW(c.log_scale, BM_SETCHECK, checked as usize, 0);
         c.period_label = child(hwnd, hinstance, "STATIC", "Período:", SS_RIGHT | SS_CENTERIMAGE, 0);
-        let combo_style = WS_TABSTOP | WS_GROUP | WS_VSCROLL | CBS_DROPDOWNLIST as u32;
         c.period = child(hwnd, hinstance, "COMBOBOX", "", combo_style, ID_PERIOD);
         for (label, _) in PERIODS {
             let text = win::wide(label);
@@ -448,7 +474,13 @@ fn layout() {
         let label_x = combo_x - gap - label_w;
         MoveWindow(c.period_label, label_x, margin, label_w, bar_h, 1);
         let log_w = s(150);
-        MoveWindow(c.log_scale, label_x - s(16) - log_w, margin, log_w, bar_h, 1);
+        let log_x = label_x - s(16) - log_w;
+        MoveWindow(c.log_scale, log_x, margin, log_w, bar_h, 1);
+        let buttons_w = s(110);
+        let buttons_x = log_x - s(16) - buttons_w;
+        MoveWindow(c.buttons, buttons_x, margin + (bar_h - combo_h) / 2, buttons_w, s(200), 1);
+        let buttons_label_w = s(54);
+        MoveWindow(c.buttons_label, buttons_x - gap - buttons_label_w, margin, buttons_label_w, bar_h, 1);
 
         // Painel de largura fixa à direita; o visual fica com o resto.
         let top = margin + bar_h + margin;
@@ -481,13 +513,26 @@ fn on_command(id: usize, code: u32) {
             PERIOD.set(sel as usize);
             refresh();
         }
+    } else if id == ID_BUTTONS && code == CBN_SELCHANGE {
+        let sel = unsafe { SendMessageW(c.buttons, CB_GETCURSEL, 0, 0) };
+        if sel >= 0 {
+            mouse_view::set_filter(sel as usize);
+            update_panel();
+            invalidate_canvas();
+        }
     }
 }
 
 /// Controlos que só fazem sentido nalgumas vistas.
 fn update_view_controls() {
-    let show = if VIEW.get().has_heatmap() { SW_SHOW } else { SW_HIDE };
-    unsafe { ShowWindow(CONTROLS.get().log_scale, show) };
+    let c = CONTROLS.get();
+    let visible = |on: bool| if on { SW_SHOW } else { SW_HIDE };
+    let view = VIEW.get();
+    unsafe {
+        ShowWindow(c.log_scale, visible(view.has_heatmap()));
+        ShowWindow(c.buttons_label, visible(view == View::Mouse));
+        ShowWindow(c.buttons, visible(view == View::Mouse));
+    }
 }
 
 fn invalidate_canvas() {
@@ -507,6 +552,7 @@ fn reload() {
         let start = db.period_start(PERIODS[PERIOD.get()].1).ok()?;
         match VIEW.get() {
             View::Keyboard => keyboard_view::reload(db, start).ok(),
+            View::Mouse => mouse_view::reload(db, start).ok(),
             _ => db.summary(start).ok().map(|s| vec![Group { title: "Resumo".into(), rows: summary_rows(&s) }]),
         }
     });
@@ -514,10 +560,11 @@ fn reload() {
     invalidate_canvas();
 }
 
-/// Só o painel, com os dados já lidos (ex.: mudou a tecla selecionada).
+/// Só o painel, com os dados já lidos (ex.: mudou a tecla selecionada ou o filtro).
 fn update_panel() {
     let groups = DB.with_borrow(|db| match VIEW.get() {
         View::Keyboard => db.as_ref().map(keyboard_view::panel),
+        View::Mouse => Some(mouse_view::panel()),
         _ => None,
     });
     if groups.is_some() {
@@ -536,13 +583,23 @@ fn show_groups(groups: Option<Vec<Group>>) {
 }
 
 fn on_canvas_mouse_move(x: i32, y: i32) {
-    if VIEW.get() == View::Keyboard && keyboard_view::on_mouse_move(x, y) {
+    let changed = match VIEW.get() {
+        View::Keyboard => keyboard_view::on_mouse_move(x, y),
+        View::Mouse => mouse_view::on_mouse_move(x, y),
+        _ => false,
+    };
+    if changed {
         invalidate_canvas();
     }
 }
 
 fn on_canvas_mouse_leave() {
-    if VIEW.get() == View::Keyboard && keyboard_view::on_mouse_leave() {
+    let changed = match VIEW.get() {
+        View::Keyboard => keyboard_view::on_mouse_leave(),
+        View::Mouse => mouse_view::on_mouse_leave(),
+        _ => false,
+    };
+    if changed {
         invalidate_canvas();
     }
 }
@@ -575,7 +632,7 @@ fn summary_rows(s: &Summary) -> Vec<Vec<String>> {
         ),
         row("Cliques", format::int(s.clicks)),
         row("Scroll (cliques de roda)", format::int(s.scroll_ticks.round() as i64)),
-        row("Distância do rato", format!("{} px", format::int(s.distance_px.round() as i64))),
+        row("Distância do rato", format::metres(s.distance_px * monitors::mm_per_px() / 1000.0)),
         row("Tempo ativo", format::duration(s.active_ms)),
     ]
 }
