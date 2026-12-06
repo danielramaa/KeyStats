@@ -359,6 +359,45 @@ impl Db {
         )
     }
 
+    /// Minutos ativos por (dia da semana local, hora local), com 0 = segunda-feira.
+    pub fn activity_grid(&self, p: PeriodStart) -> rusqlite::Result<Vec<(usize, usize, i64)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT (CAST(strftime('%w', minute_ts, 'unixepoch', 'localtime') AS INTEGER) + 6) % 7 AS wd,
+                    CAST(strftime('%H', minute_ts, 'unixepoch', 'localtime') AS INTEGER) AS h,
+                    COUNT(*)
+             FROM activity WHERE minute_ts >= ?1 GROUP BY wd, h",
+        )?;
+        st.query_map([p.ts], |r| {
+            Ok((r.get::<_, u32>(0)? as usize, r.get::<_, u32>(1)? as usize, r.get(2)?))
+        })?
+        .collect()
+    }
+
+    /// Cada minuto ativo (por ordem) e o dia local (AAAAMMDD) a que pertence.
+    pub fn activity_minutes(&self, p: PeriodStart) -> rusqlite::Result<Vec<(i64, u32)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT minute_ts, CAST(strftime('%Y%m%d', minute_ts, 'unixepoch', 'localtime') AS INTEGER)
+             FROM activity WHERE minute_ts >= ?1 ORDER BY minute_ts",
+        )?;
+        st.query_map([p.ts], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
+    /// Tempo ativo (pausas ≤ 2 min entre inputs) desde o dia do período.
+    pub fn active_ms(&self, p: PeriodStart) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(active_ms), 0) FROM app_stats WHERE day >= ?1",
+            [p.day],
+            |r| r.get(0),
+        )
+    }
+
+    /// Formata um Unix time na hora local com o `strftime` do SQLite (ex.: "%H:%M").
+    pub fn local_time(&self, ts: i64, format: &str) -> rusqlite::Result<String> {
+        self.conn.query_row("SELECT strftime(?2, ?1, 'unixepoch', 'localtime')", params![ts, format], |r| {
+            r.get(0)
+        })
+    }
+
     pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
@@ -508,6 +547,31 @@ mod tests {
 
         let m = db.mouse_totals(all).unwrap();
         assert_eq!((m.distance_px, m.scroll_ticks, m.clicks), (10.5, 1.5, [1, 3, 0, 0, 1]));
+    }
+
+    #[test]
+    fn activity_queries() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut d = Delta::default();
+        for minute in [0, 60, 120, 3600, 86400 * 3] {
+            d.activity.insert(1_800_000_000 + minute, Activity::default());
+        }
+        d.apps.entry(20270115).or_default().insert("a.exe".into(), AppDay { keys: 0, clicks: 0, active_ms: 9000 });
+        db.write(&d).unwrap();
+        let all = PeriodStart { ts: 0, day: 0 };
+
+        let grid = db.activity_grid(all).unwrap();
+        assert_eq!(grid.iter().map(|(_, _, n)| n).sum::<i64>(), 5);
+        assert!(grid.iter().all(|&(wd, h, _)| wd < 7 && h < 24));
+
+        let minutes = db.activity_minutes(all).unwrap();
+        assert_eq!(minutes.len(), 5);
+        assert!(minutes.windows(2).all(|w| w[0].0 < w[1].0));
+        // O último minuto é 3 dias depois do primeiro.
+        assert!(minutes[4].1 > minutes[0].1);
+
+        assert_eq!(db.active_ms(all).unwrap(), 9000);
+        assert_eq!(db.local_time(0, "%Y").unwrap().len(), 4);
     }
 
     #[test]

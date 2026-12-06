@@ -145,6 +145,7 @@ CREATE TABLE mouse_stats  (hour_ts INTEGER PRIMARY KEY, distance_px REAL, scroll
                            left INTEGER, right INTEGER, middle INTEGER, x1 INTEGER, x2 INTEGER);
 CREATE TABLE activity     (minute_ts INTEGER PRIMARY KEY, keys INTEGER, chars INTEGER,
                            backspaces INTEGER, clicks INTEGER);   -- para WPM, AFK e o heatmap hora×dia
+                           -- (uma linha por minuto com qualquer input, mesmo só rato: pode ter tudo a 0)
 CREATE TABLE app_stats    (day INTEGER, exe TEXT, keys INTEGER, clicks INTEGER, active_ms INTEGER,
                            PRIMARY KEY (day, exe));
 CREATE TABLE monitors     (id INTEGER PRIMARY KEY, left INTEGER, top INTEGER,
@@ -182,7 +183,7 @@ KeyStats/
       layout_pt.rs      → teclado PT-PT ISO: (scancode, legenda, x, y, largura, altura)
       monitors.rs       → monitores ligados e mm por píxel
       mouse_view.rs     → heatmap dos cliques + linhas do painel
-      activity_view.rs  → grelha 7×24 + linhas do painel               (fase 7)
+      activity_view.rs  → grelha 7×24 + sessões + linhas do painel
       apps_view.rs      → lista de aplicações + linhas do painel       (fase 8)
 ```
 
@@ -330,10 +331,30 @@ Cada fase acaba com algo que funciona e se pode testar.
   com 0,233 mm/px (27" a 2560×1440).
 - Por testar à mão: o tooltip, e um segundo monitor ligado (só há um aqui).
 
-### Fase 7 — Vista Atividade
-- Grelha de 7×24 (dia da semana × hora) com intensidade, desenhada em GDI.
-- Painel: tempo ativo, primeira/última atividade do dia, maior sessão sem pausas e tempo AFK
-  (minutos sem input).
+### Fase 7 — Vista Atividade ✅ (falta testar o tooltip à mão)
+- **Minuto ativo = qualquer input**, incluindo só mexer o rato ou fazer scroll. O agregador
+  passou a criar a linha do minuto em `activity` em qualquer evento. Os dados gravados antes
+  desta fase só têm minutos com teclas ou cliques.
+- `activity_view.rs`:
+  - grelha 7×24: segunda a domingo × 0h–23h, com os minutos ativos de cada célula somados no
+    período. Usa a mesma rampa azul em escala linear (os valores não têm a distorção das
+    teclas) e cinzento para "sem atividade";
+  - a hora atual tem contorno grosso, para orientar, e a célula debaixo do rato contorno
+    fino; tooltip "Terça, 14:00–15:00 · 3 h 05 min ativos";
+  - legenda "1 min · meio · máximo".
+- **Sessões:** minutos ativos seguidos, em que uma pausa de mais de 5 min começa uma nova
+  sessão.
+- Painel:
+  - **Hoje:** primeira e última atividade, tempo ativo, sessões, maior sessão (com a hora) e
+    minutos sem input entre a primeira e a última atividade;
+  - **Resumo do período:** tempo ativo, minutos com atividade, dias com atividade, média por
+    dia ativo, maior sessão (com a data), dia da semana mais ativo e hora mais ativa.
+- Horas e dias locais calculados pelo SQLite (`strftime(..., 'localtime')`).
+- 41 testes (+ sessões, consultas da atividade, minuto ativo só com rato).
+- **Verificado** com 4 semanas sintéticas (cerca de 10 mil minutos, com padrão de dias úteis,
+  sábado e domingo): a grelha mostra o padrão certo, e os totais batem (150 h 16 min,
+  28 dias, média de 5 h 22 min). "Hoje" mostra só a linha de hoje. Minutos reais só com
+  movimento do rato apareceram durante o teste.
 
 ### Fase 8 — Vista Aplicações
 - ListView ordenável com o nome do `.exe`, tempo ativo, teclas e cliques.

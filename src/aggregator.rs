@@ -170,6 +170,9 @@ impl Aggregator {
         }
 
         self.touch(t);
+        // Qualquer input (incluindo mexer o rato ou fazer scroll) marca o minuto como ativo,
+        // mesmo sem teclas nem cliques: é isso que a vista Atividade conta.
+        self.delta.activity.entry(t.minute_ts).or_default();
         match ev {
             Event::KeyDown { key, vk, repeat, mods } => {
                 if !repeat && !self.excluded {
@@ -542,6 +545,18 @@ mod tests {
 
         assert_eq!(app(&a, "code.exe").active_ms, 20_000);
         assert_eq!(app(&a, "chrome.exe").active_ms, 1_000);
+    }
+
+    #[test]
+    fn any_input_marks_the_minute_active() {
+        let mut a = agg();
+        a.apply(Event::MouseMove { x: 1, y: 1 }, at(60_000));
+        a.apply(Event::Wheel { delta: 120 }, at(180_000));
+        assert_eq!(a.delta.activity.len(), 2);
+        assert_eq!(a.delta.activity[&60], Activity::default());
+        // Trocar de app não é input do utilizador.
+        a.switch_app("code.exe".into(), at(300_000));
+        assert_eq!(a.delta.activity.len(), 2);
     }
 
     #[test]

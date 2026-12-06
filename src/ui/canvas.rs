@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_CHILD, WS_VISIBLE,
 };
 
-use super::{View, keyboard_view, mouse_view};
+use super::{View, activity_view, keyboard_view, mouse_view};
 use crate::win::wide;
 
 const CLASS: &str = "KeyStatsCanvas";
@@ -64,8 +64,7 @@ pub fn create(parent: HWND, hinstance: HINSTANCE) -> HWND {
 
 fn placeholder(view: View) -> &'static str {
     match view {
-        View::Keyboard | View::Mouse => "",
-        View::Activity => "Grelha dia da semana × hora (fase 7)",
+        View::Keyboard | View::Mouse | View::Activity => "",
         View::Apps => "Lista de aplicações (fase 8)",
     }
 }
@@ -131,6 +130,7 @@ fn paint(hwnd: HWND) {
             match super::VIEW.get() {
                 View::Keyboard => keyboard_view::paint(mem, &rc, super::FONT.get(), super::LOG_SCALE.get()),
                 View::Mouse => mouse_view::paint(mem, &rc, super::FONT.get(), super::LOG_SCALE.get()),
+                View::Activity => activity_view::paint(mem, &rc, super::FONT.get()),
                 view => {
                     SetBkMode(mem, TRANSPARENT as i32);
                     SetTextColor(mem, GetSysColor(COLOR_GRAYTEXT));

@@ -5,6 +5,7 @@
 //! enquanto a app está só na bandeja. A vista e o período escolhidos mantêm-se entre aberturas.
 //! Tudo corre na thread da UI (a mesma da bandeja), por isso o estado vive em `thread_local`.
 
+mod activity_view;
 mod canvas;
 mod draw;
 mod format;
@@ -553,6 +554,7 @@ fn reload() {
         match VIEW.get() {
             View::Keyboard => keyboard_view::reload(db, start).ok(),
             View::Mouse => mouse_view::reload(db, start).ok(),
+            View::Activity => activity_view::reload(db, start).ok(),
             _ => db.summary(start).ok().map(|s| vec![Group { title: "Resumo".into(), rows: summary_rows(&s) }]),
         }
     });
@@ -565,6 +567,7 @@ fn update_panel() {
     let groups = DB.with_borrow(|db| match VIEW.get() {
         View::Keyboard => db.as_ref().map(keyboard_view::panel),
         View::Mouse => Some(mouse_view::panel()),
+        View::Activity => Some(activity_view::panel()),
         _ => None,
     });
     if groups.is_some() {
@@ -586,6 +589,7 @@ fn on_canvas_mouse_move(x: i32, y: i32) {
     let changed = match VIEW.get() {
         View::Keyboard => keyboard_view::on_mouse_move(x, y),
         View::Mouse => mouse_view::on_mouse_move(x, y),
+        View::Activity => activity_view::on_mouse_move(x, y),
         _ => false,
     };
     if changed {
@@ -597,6 +601,7 @@ fn on_canvas_mouse_leave() {
     let changed = match VIEW.get() {
         View::Keyboard => keyboard_view::on_mouse_leave(),
         View::Mouse => mouse_view::on_mouse_leave(),
+        View::Activity => activity_view::on_mouse_leave(),
         _ => false,
     };
     if changed {
