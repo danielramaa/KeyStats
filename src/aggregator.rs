@@ -47,6 +47,8 @@ pub enum Event {
 
 pub enum Msg {
     Input(Event),
+    /// Pausa ou retoma: o intervalo até ao próximo input não conta como tempo ativo.
+    ResetIdle,
     Quit,
 }
 
@@ -369,6 +371,7 @@ pub fn run(rx: Receiver<Msg>, mut db: Option<Db>, debug: bool) {
         let wait = next_print.min(next_flush).saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(Msg::Input(ev)) => agg.apply(ev, TimeKey::now()),
+            Ok(Msg::ResetIdle) => agg.last_input_ms = None,
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }

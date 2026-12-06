@@ -31,6 +31,7 @@ use crate::foreground;
 /// Os callbacks não recebem contexto, por isso o canal e as opções vivem em estáticos.
 static SENDER: OnceLock<Sender<Msg>> = OnceLock::new();
 static COUNT_INJECTED: AtomicBool = AtomicBool::new(false);
+static PAUSED: AtomicBool = AtomicBool::new(false);
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 /// Instala os hooks e corre o loop de mensagens até `stop()`. Bloqueia a thread que o chama.
@@ -91,6 +92,19 @@ pub fn stop() {
     }
 }
 
+/// Em pausa os hooks continuam instalados, mas não enviam teclas nem rato.
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
+    // O tempo parado não pode contar como tempo ativo ao retomar.
+    if let Some(tx) = SENDER.get() {
+        let _ = tx.send(Msg::ResetIdle);
+    }
+}
+
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
 fn send(ev: Event) {
     if let Some(tx) = SENDER.get() {
         let _ = tx.send(Msg::Input(ev));
@@ -98,7 +112,7 @@ fn send(ev: Event) {
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
+    if code == HC_ACTION as i32 && !is_paused() {
         let k = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         let injected = k.flags & LLKHF_INJECTED != 0;
         // O AltGr gera um LCtrl falso com scan code 0x21D; não é uma tecla real.
@@ -158,7 +172,7 @@ fn modifiers() -> u8 {
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
+    if code == HC_ACTION as i32 && !is_paused() {
         let m = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
         let injected = m.flags & LLMHF_INJECTED != 0;
 

@@ -16,7 +16,8 @@ App Windows que corre 24h na bandeja e recolhe **estatísticas agregadas** de te
 |---|---|
 | Linguagem | Rust (stable), alvo `x86_64-pc-windows-msvc` |
 | API Windows | crate `windows-sys` (FFI direto: hooks, processos, registo) |
-| Interface | crate `native-windows-gui` (NWG), features: `tabs`, `list-view`, `tray-notification`, `extern-canvas`, `high-dpi` |
+| Bandeja | Win32 direto (`Shell_NotifyIconW`, janela invisível, menu de contexto) |
+| Interface | crate `native-windows-gui` (NWG) ou Win32 direto: decidir na fase 4. A bandeja funciona com qualquer das duas. |
 | Base de dados | crate `rusqlite` com feature `bundled`, modo WAL |
 | Desenho | GDI (double buffering com `CreateCompatibleDC`) |
 
@@ -161,6 +162,9 @@ KeyStats/
     aggregator.rs       → contadores em memória, flush periódico, comandos
     db.rs               → esquema, migrações, UPSERTs, queries para a UI
     autostart.rs        → chave Run no registo
+    tray.rs             → ícone e menu da bandeja, janela invisível (fim de sessão)
+    icon.rs             → ícone desenhado em código (azul / cinzento em pausa)
+    win.rs              → utilitários Win32 (strings UTF-16, MessageBox, instância única)
     ui/
       mod.rs            → janela principal, botões de vista, combo de período, layout
       tray.rs           → ícone e menu da bandeja
@@ -213,16 +217,31 @@ Cada fase acaba com algo que funciona e se pode testar.
   injetadas, o atalho e os cliques reais batem certo entre `key_counts`, `mouse_stats`,
   `activity`, `click_bins` e `app_stats`. O `.exe` tem agora 1,37 MB (SQLite embebido) e usa
   1,1 MB de RAM privada.
-- Por fazer: em release (sem consola), desligar o PC ainda pode perder até 60 s. O flush em
-  `WM_QUERYENDSESSION` precisa de uma janela, por isso fica para a fase 3.
 - Para inspecionar a base de dados real: `sqlite3 %LOCALAPPDATA%\KeyStats\stats.db`.
 
-### Fase 3 — Bandeja
-- Ícone na bandeja com o menu: Abrir · Pausar recolha · Arrancar com o Windows · Sair.
-- Instância única e flush ao encerrar o Windows.
-- Janela invisível para receber `WM_QUERYENDSESSION`/`WM_ENDSESSION` e fazer o flush final.
-- **Pronto quando:** a app corre um dia inteiro na bandeja dentro do orçamento
-  (< 8 MB, ~0% CPU no Gestor de Tarefas) e sobrevive a reiniciar o PC.
+### Fase 3 — Bandeja ✅ (falta o teste de um dia)
+- `tray.rs`: ícone com o menu Abrir (desativado até à fase 4) · Pausar recolha · Arrancar com
+  o Windows · Sair. Por agora, os cliques esquerdo e direito abrem os dois o menu.
+- A janela invisível é de topo (não "message-only"), para receber:
+  - `WM_ENDSESSION`: para a recolha e faz o flush antes de o Windows terminar o processo;
+  - `TaskbarCreated`: volta a pôr o ícone se o Explorer reiniciar ou arrancar depois de nós.
+- `icon.rs`: ícone desenhado em código, numa grelha de píxeis inteiros (nítido a 16/20/24/32 px),
+  azul a recolher e cinzento em pausa. A dica muda para "em pausa".
+- Pausa: os hooks continuam instalados, mas não enviam nada. Ao pausar e retomar, o
+  intervalo não conta como tempo ativo (`Msg::ResetIdle`).
+- `autostart.rs`: valor `KeyStats` em `HKCU\...\Run` com o caminho do `.exe` atual.
+- Instância única: mutex `Local\KeyStats` (ignorado com `--db`). Uma segunda instância
+  mostra um aviso e sai.
+- Ctrl+C na consola de debug passa pela mesma saída que "Sair".
+- 19 testes (+ instância única, ícone e registo; os dois últimos com `--ignored`).
+- **Verificado:** `WM_ENDSESSION` faz o flush em 10 ms e o pedido de saída termina com
+  código 0. Nos dois casos as teclas ficam na base de dados sem esperar pelos 60 s.
+  Release: 1,38 MB, 1,7 MB de RAM privada (11 MB de working set, quase tudo DLLs
+  partilhadas do sistema por causa da janela e do ícone).
+- Por testar à mão: o menu (pausa, arranque automático), o ícone na bandeja real e um dia
+  inteiro a correr, incluindo reiniciar o PC.
+- Nota: o Windows 11 põe ícones novos no menu de ícones ocultos (^). Para o ter sempre
+  visível, arrasta-o para a barra.
 
 ### Fase 4 — Janela base
 - Janela principal com os quatro botões de vista, o combo de período, uma área de visual vazia
