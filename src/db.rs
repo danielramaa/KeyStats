@@ -95,6 +95,19 @@ pub struct PeriodStart {
     pub day: u32,
 }
 
+/// Escrita num período, a partir da tabela `activity`.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Typing {
+    pub chars: i64,
+    pub backspaces: i64,
+    /// Minutos com pelo menos `min_chars` caracteres (minutos "a escrever").
+    pub typing_minutes: i64,
+    /// Caracteres escritos nesses minutos.
+    pub typing_chars: i64,
+    /// Máximo de caracteres num só minuto.
+    pub peak_chars: i64,
+}
+
 /// Totais de um período, para o painel Estatística.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct Summary {
@@ -260,6 +273,57 @@ impl Db {
         Ok(s)
     }
 
+    /// Total por tecla, do mais usado para o menos usado.
+    pub fn key_totals(&self, p: PeriodStart) -> rusqlite::Result<Vec<(u16, i64)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT scancode, SUM(count) AS n FROM key_counts WHERE hour_ts >= ?1
+             GROUP BY scancode ORDER BY n DESC, scancode",
+        )?;
+        st.query_map([p.ts], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
+    pub fn top_shortcuts(&self, p: PeriodStart, limit: usize) -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT combo, SUM(count) AS n FROM shortcuts WHERE hour_ts >= ?1
+             GROUP BY combo ORDER BY n DESC, combo LIMIT ?2",
+        )?;
+        st.query_map(params![p.ts, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
+    pub fn typing(&self, p: PeriodStart, min_chars: i64) -> rusqlite::Result<Typing> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(chars), 0), COALESCE(SUM(backspaces), 0),
+                    COALESCE(SUM(chars >= ?2), 0),
+                    COALESCE(SUM(CASE WHEN chars >= ?2 THEN chars ELSE 0 END), 0),
+                    COALESCE(MAX(chars), 0)
+             FROM activity WHERE minute_ts >= ?1",
+            params![p.ts, min_chars],
+            |r| {
+                Ok(Typing {
+                    chars: r.get(0)?,
+                    backspaces: r.get(1)?,
+                    typing_minutes: r.get(2)?,
+                    typing_chars: r.get(3)?,
+                    peak_chars: r.get(4)?,
+                })
+            },
+        )
+    }
+
+    /// Hora do dia (local, 0–23) em que esta tecla foi mais usada, e quantas vezes.
+    pub fn key_peak_hour(&self, key: u16, p: PeriodStart) -> rusqlite::Result<Option<(u32, i64)>> {
+        self.conn
+            .query_row(
+                "SELECT CAST(strftime('%H', hour_ts, 'unixepoch', 'localtime') AS INTEGER) AS h,
+                        SUM(count) AS n
+                 FROM key_counts WHERE scancode = ?1 AND hour_ts >= ?2
+                 GROUP BY h ORDER BY n DESC, h LIMIT 1",
+                params![key, p.ts],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
     pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
@@ -360,6 +424,36 @@ mod tests {
         // Um período que começa depois dos dados não tem nada.
         let later = PeriodStart { ts: 7200, day: 20261207 };
         assert_eq!(db.summary(later).unwrap(), Summary::default());
+    }
+
+    #[test]
+    fn keyboard_queries() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut d = sample();
+        d.keys.insert((7200, 0x2E), 4);
+        d.shortcuts.insert((7200, "Alt+Tab".into()), 3);
+        d.activity.insert(7260, Activity { keys: 40, chars: 35, backspaces: 2, clicks: 0 });
+        db.write(&d).unwrap();
+        let all = PeriodStart { ts: 0, day: 0 };
+
+        // C: 5 + 4 = 9, Espaço: 2.
+        assert_eq!(db.key_totals(all).unwrap(), vec![(0x2E, 9), (0x39, 2)]);
+        assert_eq!(db.key_totals(PeriodStart { ts: 7200, day: 0 }).unwrap(), vec![(0x2E, 4)]);
+        assert_eq!(
+            db.top_shortcuts(all, 10).unwrap(),
+            vec![("Alt+Tab".to_string(), 3), ("Ctrl+C".to_string(), 1)]
+        );
+        assert_eq!(db.top_shortcuts(all, 1).unwrap().len(), 1);
+
+        // Só o minuto com 35 caracteres conta como "a escrever" (limite 25).
+        let t = db.typing(all, 25).unwrap();
+        assert_eq!((t.chars, t.backspaces), (41, 3));
+        assert_eq!((t.typing_minutes, t.typing_chars, t.peak_chars), (1, 35, 35));
+
+        // O C tem 5 na hora 3600 e 4 na hora 7200: a hora com mais uso é a primeira.
+        let (_, n) = db.key_peak_hour(0x2E, all).unwrap().unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(db.key_peak_hour(0x01, all).unwrap(), None);
     }
 
     #[test]

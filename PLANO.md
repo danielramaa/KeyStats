@@ -266,13 +266,35 @@ Cada fase acaba com algo que funciona e se pode testar.
   1.º ao 20.º ciclo, memória privada de 2,27 para 2,36 MB. A segunda instância abre a janela
   e termina. `.exe` com 1,40 MB.
 
-### Fase 5 — Vista Teclado
-- `layout_pt.rs` com o teclado PT-PT completo (incluindo o numérico).
-- Heatmap em GDI com escala de cor (frio → quente) e escala logarítmica opcional.
-- Painel: total, WPM médio e de pico (5 caracteres = 1 palavra, só minutos ativos), taxa de
-  Backspace, top 10 teclas e top atalhos.
-- Clicar numa tecla mostra os detalhes dela no painel.
-- **Pronto quando:** o heatmap bate certo com a tabela e redimensiona sem tremer.
+### Fase 5 — Vista Teclado ✅ (falta testar o tooltip à mão)
+- `layout_pt.rs`: teclado PT-PT ISO de 105 teclas, com o numérico e o Enter em L.
+  Identificado por scan code, testado (sem sobreposições, hit test).
+- `heat.rs`: escala **sequencial de um só tom** (rampa azul 100→700 do guia de dataviz), com
+  0 usos num cinzento neutro. O texto escolhe escuro ou branco pelo contraste (WCAG).
+  Escala logarítmica por omissão (sem ela, o Espaço deixa tudo o resto quase branco) e uma
+  caixa "Escala logarítmica" na barra de cima, visível só nas vistas com heatmap.
+- `keyboard_view.rs`:
+  - heatmap com o nome e a contagem compacta ("2,5 mil") em cada tecla. O número só aparece
+    com teclas de ≥ 34 px e o texto todo desaparece abaixo de 24 px;
+  - legenda com "Sem uso", a barra da escala (1 · meio · máximo) e o tipo de escala;
+  - tooltip ao passar o rato ("E · 2 520 (8,9 %)") e contorno na tecla debaixo do rato;
+  - clicar numa tecla seleciona-a (contorno grosso); clicar outra vez ou fora limpa a seleção.
+- Painel com grupos (ListView em group view):
+  - **Tecla selecionada:** contagem, % do total, posição ("3.ª de 54"), hora com mais uso;
+  - **Resumo:** teclas, caracteres, WPM médio, WPM de pico, backspace por caráter;
+  - **Teclas mais usadas** (10) e **Atalhos mais usados** (10).
+- WPM: 5 caracteres = 1 palavra. O médio usa só minutos "a escrever" (≥ 25 caracteres) e o
+  de pico é o melhor minuto.
+- Janela: abre com 1240×720 (limitado a 90 % da área de trabalho) e tem mínimo de 880×480.
+  O painel passou a ter um título simples em vez de groupbox (a moldura deixava restos ao
+  encolher). A classe da janela tem `CS_HREDRAW | CS_VREDRAW`.
+- 30 testes (+ layout, escala de cores, consultas do teclado, formato compacto).
+- **Verificado** com dados sintéticos (frequências do português, 28 mil teclas) e capturas:
+  as cores batem com a tabela (Espaço a mais escura, E com 2 520 e 8,9 %, 3.ª), o clique
+  seleciona e mostra os detalhes, a escala linear funciona, e no tamanho mínimo não há
+  restos nem sobreposições.
+- Por testar à mão: o tooltip e o contorno ao passar o rato (não dá para simular sem mexer
+  no teu cursor) e o redimensionar ao vivo.
 
 ### Fase 6 — Vista Rato
 - Heatmap dos cliques sobre os contornos dos monitores, com blur simples sobre a grelha.

@@ -1,6 +1,7 @@
 //! Área do visual (à esquerda): uma janela filha desenhada em GDI com double buffering.
-//! Nesta fase só mostra o que vai aparecer em cada vista.
+//! Desenha a vista atual e passa o rato (movimento, saída, clique) para a janela principal.
 
+use std::cell::Cell;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -10,15 +11,23 @@ use windows_sys::Win32::Graphics::Gdi::{
     DrawTextW, EndPaint, FillRect, FrameRect, GetSysColor, GetSysColorBrush, PAINTSTRUCT, SRCCOPY,
     SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GetClientRect, IDC_ARROW,
-    LoadCursorW, RegisterClassW, WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_CHILD, WS_VISIBLE,
+    LoadCursorW, RegisterClassW, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW,
+    WS_CHILD, WS_VISIBLE,
 };
 
-use super::View;
+use super::{View, keyboard_view};
 use crate::win::wide;
 
 const CLASS: &str = "KeyStatsCanvas";
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+thread_local! {
+    /// Já pedimos ao Windows o WM_MOUSELEAVE para esta passagem do rato.
+    static TRACKING: Cell<bool> = const { Cell::new(false) };
+}
 
 pub fn register(hinstance: HINSTANCE) {
     let class = wide(CLASS);
@@ -55,7 +64,7 @@ pub fn create(parent: HWND, hinstance: HINSTANCE) -> HWND {
 
 fn placeholder(view: View) -> &'static str {
     match view {
-        View::Keyboard => "Heatmap do teclado (fase 5)",
+        View::Keyboard => "",
         View::Mouse => "Heatmap dos cliques no ecrã (fase 6)",
         View::Activity => "Grelha dia da semana × hora (fase 7)",
         View::Apps => "Lista de aplicações (fase 8)",
@@ -70,8 +79,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             paint(hwnd);
             0
         }
+        WM_MOUSEMOVE => {
+            if !TRACKING.replace(true) {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe { TrackMouseEvent(&mut tme) };
+            }
+            let (x, y) = point(lparam);
+            super::on_canvas_mouse_move(x, y);
+            0
+        }
+        WM_MOUSELEAVE => {
+            TRACKING.set(false);
+            super::on_canvas_mouse_leave();
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            super::on_canvas_click(x, y);
+            0
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Coordenadas do rato de lParam (com sinal, por causa de outros monitores).
+fn point(lparam: LPARAM) -> (i32, i32) {
+    ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32)
 }
 
 fn paint(hwnd: HWND) {
@@ -89,21 +127,26 @@ fn paint(hwnd: HWND) {
             let old_bmp = SelectObject(mem, bmp);
 
             FillRect(mem, &rc, GetSysColorBrush(COLOR_WINDOW));
-            FrameRect(mem, &rc, GetSysColorBrush(COLOR_BTNSHADOW));
 
             let old_font = SelectObject(mem, super::FONT.get());
-            SetBkMode(mem, TRANSPARENT as i32);
-            SetTextColor(mem, GetSysColor(COLOR_GRAYTEXT));
-            let text = wide(placeholder(super::VIEW.get()));
-            let mut text_rc = rc;
-            DrawTextW(
-                mem,
-                text.as_ptr(),
-                -1,
-                &mut text_rc,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
+            match super::VIEW.get() {
+                View::Keyboard => keyboard_view::paint(mem, &rc, super::FONT.get(), super::LOG_SCALE.get()),
+                view => {
+                    SetBkMode(mem, TRANSPARENT as i32);
+                    SetTextColor(mem, GetSysColor(COLOR_GRAYTEXT));
+                    let text = wide(placeholder(view));
+                    let mut text_rc = rc;
+                    DrawTextW(
+                        mem,
+                        text.as_ptr(),
+                        -1,
+                        &mut text_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                }
+            }
             SelectObject(mem, old_font);
+            FrameRect(mem, &rc, GetSysColorBrush(COLOR_BTNSHADOW));
 
             BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old_bmp);

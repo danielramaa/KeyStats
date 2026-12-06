@@ -3,17 +3,19 @@
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
-    LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_RIGHT, LVCOLUMNW, LVIF_TEXT, LVITEMW,
-    LVM_DELETEALLITEMS, LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETCOLUMNWIDTH,
+    LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_RIGHT, LVCOLUMNW, LVGF_GROUPID, LVGF_HEADER, LVGROUP,
+    LVIF_GROUPID, LVIF_TEXT, LVITEMW, LVM_DELETEALLITEMS, LVM_ENABLEGROUPVIEW, LVM_INSERTCOLUMNW,
+    LVM_INSERTGROUP, LVM_INSERTITEMW, LVM_REMOVEALLGROUPS, LVM_SETCOLUMNWIDTH,
     LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMTEXTW, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-    LVS_NOSORTHEADER, LVS_REPORT, LVS_SINGLESEL, LVSCW_AUTOSIZE_USEHEADER, SetWindowTheme,
-    WC_LISTVIEW,
+    LVS_NOSORTHEADER, LVS_REPORT, LVS_SINGLESEL, SetWindowTheme, WC_LISTVIEW,
 };
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, SendMessageW, WM_SETREDRAW, WS_CHILD, WS_EX_CLIENTEDGE,
-    WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, GWL_STYLE, GetClientRect, GetWindowLongW, SM_CXVSCROLL, SendMessageW,
+    WM_SETREDRAW, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::win::wide;
@@ -58,36 +60,73 @@ pub fn create(parent: HWND, columns: &[(&str, bool)]) -> HWND {
     }
 }
 
-/// Substitui todas as linhas.
-pub fn set_rows(list: HWND, rows: &[Vec<String>]) {
+/// Um grupo de linhas com título (ex.: "Teclas mais usadas").
+pub struct Group {
+    pub title: String,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// Linha de duas colunas.
+pub fn row(name: &str, value: String) -> Vec<String> {
+    vec![name.to_string(), value]
+}
+
+/// Substitui todos os grupos e linhas.
+pub fn set_groups(list: HWND, groups: &[Group]) {
     unsafe {
         SendMessageW(list, WM_SETREDRAW, 0, 0);
         SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
-        for (i, row) in rows.iter().enumerate() {
-            for (j, cell) in row.iter().enumerate() {
-                let mut text = wide(cell);
-                let item = LVITEMW {
-                    mask: LVIF_TEXT,
-                    iItem: i as i32,
-                    iSubItem: j as i32,
-                    pszText: text.as_mut_ptr(),
-                    ..std::mem::zeroed()
-                };
-                let msg = if j == 0 { LVM_INSERTITEMW } else { LVM_SETITEMTEXTW };
-                SendMessageW(list, msg, i, &item as *const _ as isize);
+        SendMessageW(list, LVM_REMOVEALLGROUPS, 0, 0);
+        SendMessageW(list, LVM_ENABLEGROUPVIEW, 1, 0);
+
+        let mut index = 0;
+        for (group_id, group) in groups.iter().enumerate() {
+            let mut title = wide(&group.title);
+            let header = LVGROUP {
+                cbSize: std::mem::size_of::<LVGROUP>() as u32,
+                mask: LVGF_HEADER | LVGF_GROUPID,
+                pszHeader: title.as_mut_ptr(),
+                iGroupId: group_id as i32,
+                ..std::mem::zeroed()
+            };
+            SendMessageW(list, LVM_INSERTGROUP, usize::MAX, &header as *const _ as isize);
+
+            for row in &group.rows {
+                for (j, cell) in row.iter().enumerate() {
+                    let mut text = wide(cell);
+                    let item = LVITEMW {
+                        mask: LVIF_TEXT | if j == 0 { LVIF_GROUPID } else { 0 },
+                        iItem: index,
+                        iSubItem: j as i32,
+                        pszText: text.as_mut_ptr(),
+                        iGroupId: group_id as i32,
+                        ..std::mem::zeroed()
+                    };
+                    let msg = if j == 0 { LVM_INSERTITEMW } else { LVM_SETITEMTEXTW };
+                    SendMessageW(list, msg, index as usize, &item as *const _ as isize);
+                }
+                index += 1;
             }
         }
         SendMessageW(list, WM_SETREDRAW, 1, 0);
+        InvalidateRect(list, ptr::null(), 1);
     }
 }
 
-/// Dá à primeira coluna esta fração da largura e o resto à última.
+/// Dá à primeira coluna esta fração da largura e o resto à segunda.
+///
+/// Reserva sempre o espaço da barra de scroll vertical: ela só aparece depois de a lista ser
+/// desenhada, e sem isto a última coluna ficava cortada e aparecia uma barra horizontal.
 pub fn fit_columns(list: HWND, first_fraction: f32) {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(list, &mut rc);
-        let first = (rc.right as f32 * first_fraction) as isize;
-        SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, first);
-        SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, LVSCW_AUTOSIZE_USEHEADER as isize);
+        let mut width = rc.right;
+        if GetWindowLongW(list, GWL_STYLE) as u32 & WS_VSCROLL == 0 {
+            width -= GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(list));
+        }
+        let first = (width as f32 * first_fraction) as i32;
+        SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, first as isize);
+        SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, (width - first).max(0) as isize);
     }
 }

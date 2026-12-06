@@ -16,6 +16,22 @@ pub fn int(n: i64) -> String {
     out
 }
 
+/// Versão curta para espaços pequenos (dentro das teclas): 937, "9,1 mil", "12 mil", "1,2 M".
+pub fn compact(n: i64) -> String {
+    let short = |v: f64, unit: &str| {
+        if v < 10.0 {
+            format!("{v:.1} {unit}").replace('.', ",")
+        } else {
+            format!("{v:.0} {unit}")
+        }
+    };
+    match n {
+        ..1_000 => n.to_string(),
+        ..1_000_000 => short(n as f64 / 1e3, "mil"),
+        _ => short(n as f64 / 1e6, "M"),
+    }
+}
+
 /// Percentagem com uma casa decimal: (1, 8) → "12,5 %". Sem total devolve "—".
 pub fn percent(part: i64, total: i64) -> String {
     if total <= 0 {
@@ -49,6 +65,14 @@ mod tests {
         assert_eq!(int(42318), "42 318");
         assert_eq!(int(1234567), "1 234 567");
         assert_eq!(int(-1234), "-1 234");
+    }
+
+    #[test]
+    fn compacts() {
+        assert_eq!(compact(937), "937");
+        assert_eq!(compact(9_100), "9,1 mil");
+        assert_eq!(compact(12_403), "12 mil");
+        assert_eq!(compact(1_234_567), "1,2 M");
     }
 
     #[test]
