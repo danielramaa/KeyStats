@@ -1,0 +1,308 @@
+//! Persistência em SQLite (modo WAL).
+//!
+//! O agregador entrega um `Delta` e tudo é escrito numa só transação, com UPSERTs que somam
+//! aos valores já existentes. Se a escrita falhar, a transação é desfeita e o `Delta` fica
+//! para a próxima tentativa.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::aggregator::Delta;
+
+const SCHEMA_VERSION: i32 = 1;
+
+/// Tempos em Unix time (UTC) truncado à hora/minuto; `day` é a data local AAAAMMDD.
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS key_counts (
+    hour_ts  INTEGER NOT NULL,
+    scancode INTEGER NOT NULL,  -- scan code | 0x100 se extended
+    count    INTEGER NOT NULL,
+    PRIMARY KEY (hour_ts, scancode)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS shortcuts (
+    hour_ts INTEGER NOT NULL,
+    combo   TEXT    NOT NULL,   -- ex.: 'Ctrl+Shift+T'
+    count   INTEGER NOT NULL,
+    PRIMARY KEY (hour_ts, combo)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS click_bins (
+    day    INTEGER NOT NULL,
+    button INTEGER NOT NULL,    -- 0 esq, 1 dir, 2 meio, 3 X1, 4 X2
+    bx     INTEGER NOT NULL,    -- célula de 16 px no ecrã virtual
+    by     INTEGER NOT NULL,
+    count  INTEGER NOT NULL,
+    PRIMARY KEY (day, button, bx, by)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS mouse_stats (
+    hour_ts      INTEGER PRIMARY KEY,
+    distance_px  REAL    NOT NULL,
+    scroll_ticks REAL    NOT NULL,
+    left         INTEGER NOT NULL,
+    right        INTEGER NOT NULL,
+    middle       INTEGER NOT NULL,
+    x1           INTEGER NOT NULL,
+    x2           INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+    minute_ts  INTEGER PRIMARY KEY,
+    keys       INTEGER NOT NULL,
+    chars      INTEGER NOT NULL,
+    backspaces INTEGER NOT NULL,
+    clicks     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_stats (
+    day       INTEGER NOT NULL,
+    exe       TEXT    NOT NULL,   -- só o nome do executável, em minúsculas
+    keys      INTEGER NOT NULL,
+    clicks    INTEGER NOT NULL,
+    active_ms INTEGER NOT NULL,
+    PRIMARY KEY (day, exe)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS monitors (
+    id      INTEGER PRIMARY KEY,
+    left    INTEGER NOT NULL,
+    top     INTEGER NOT NULL,
+    right   INTEGER NOT NULL,
+    bottom  INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
+";
+
+/// Gestores de palavras-passe: enquanto estão em foco, as teclas não contam.
+pub const DEFAULT_EXCLUDED_APPS: &str = "keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe";
+
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    /// `%LOCALAPPDATA%\KeyStats\stats.db`
+    pub fn default_path() -> PathBuf {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("KeyStats")
+            .join("stats.db")
+    }
+
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        Self::init(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> rusqlite::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> rusqlite::Result<Self> {
+        // journal_mode devolve uma linha, por isso não pode ir num execute.
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
+
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            conn.execute_batch(SCHEMA)?;
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+        }
+        Ok(Self { conn })
+    }
+
+    /// Soma o `Delta` à base de dados, numa só transação.
+    pub fn write(&mut self, d: &Delta) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO key_counts (hour_ts, scancode, count) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO UPDATE SET count = count + excluded.count",
+            )?;
+            for (&(hour, key), &n) in &d.keys {
+                st.execute(params![hour, key, n as i64])?;
+            }
+
+            let mut st = tx.prepare_cached(
+                "INSERT INTO shortcuts (hour_ts, combo, count) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO UPDATE SET count = count + excluded.count",
+            )?;
+            for ((hour, combo), &n) in &d.shortcuts {
+                st.execute(params![hour, combo, n as i64])?;
+            }
+
+            let mut st = tx.prepare_cached(
+                "INSERT INTO click_bins (day, button, bx, by, count) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT DO UPDATE SET count = count + excluded.count",
+            )?;
+            for (&(day, button, bx, by), &n) in &d.clicks {
+                st.execute(params![day, button as i64, bx, by, n as i64])?;
+            }
+
+            let mut st = tx.prepare_cached(
+                "INSERT INTO mouse_stats
+                     (hour_ts, distance_px, scroll_ticks, left, right, middle, x1, x2)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT DO UPDATE SET
+                     distance_px  = distance_px  + excluded.distance_px,
+                     scroll_ticks = scroll_ticks + excluded.scroll_ticks,
+                     left   = left   + excluded.left,
+                     right  = right  + excluded.right,
+                     middle = middle + excluded.middle,
+                     x1     = x1     + excluded.x1,
+                     x2     = x2     + excluded.x2",
+            )?;
+            for (&hour, m) in &d.mouse {
+                let [l, r, mid, x1, x2] = m.clicks.map(|c| c as i64);
+                st.execute(params![hour, m.distance_px, m.scroll_ticks, l, r, mid, x1, x2])?;
+            }
+
+            let mut st = tx.prepare_cached(
+                "INSERT INTO activity (minute_ts, keys, chars, backspaces, clicks)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT DO UPDATE SET
+                     keys       = keys       + excluded.keys,
+                     chars      = chars      + excluded.chars,
+                     backspaces = backspaces + excluded.backspaces,
+                     clicks     = clicks     + excluded.clicks",
+            )?;
+            for (&minute, a) in &d.activity {
+                st.execute(params![
+                    minute,
+                    a.keys as i64,
+                    a.chars as i64,
+                    a.backspaces as i64,
+                    a.clicks as i64
+                ])?;
+            }
+
+            let mut st = tx.prepare_cached(
+                "INSERT INTO app_stats (day, exe, keys, clicks, active_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT DO UPDATE SET
+                     keys      = keys      + excluded.keys,
+                     clicks    = clicks    + excluded.clicks,
+                     active_ms = active_ms + excluded.active_ms",
+            )?;
+            for (&day, apps) in &d.apps {
+                for (exe, a) in apps {
+                    st.execute(params![day, exe, a.keys as i64, a.clicks as i64, a.active_ms as i64])?;
+                }
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+    }
+
+    #[allow(dead_code)] // usado pela janela de opções (fase 9)
+    pub fn set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Lista de executáveis excluídos (setting `excluded_apps`, separada por vírgulas).
+    pub fn excluded_apps(&self) -> Vec<String> {
+        let raw = self
+            .setting("excluded_apps")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_EXCLUDED_APPS.to_string());
+        raw.split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn sum(&self, sql: &str) -> i64 {
+        self.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aggregator::{Activity, AppDay, Button, MouseHour};
+
+    fn sample() -> Delta {
+        let mut d = Delta::default();
+        d.keys.insert((3600, 0x2E), 5);
+        d.keys.insert((3600, 0x39), 2);
+        d.shortcuts.insert((3600, "Ctrl+C".into()), 1);
+        d.clicks.insert((20261206, Button::Right, -1, 1), 3);
+        d.mouse.insert(3600, MouseHour { distance_px: 10.5, scroll_ticks: 1.5, clicks: [1, 3, 0, 0, 1] });
+        d.activity.insert(3660, Activity { keys: 7, chars: 6, backspaces: 1, clicks: 4 });
+        d.apps.entry(20261206).or_default().insert(
+            "code.exe".into(),
+            AppDay { keys: 7, clicks: 4, active_ms: 1500 },
+        );
+        d
+    }
+
+    #[test]
+    fn write_twice_sums() {
+        let mut db = Db::open_in_memory().unwrap();
+        let d = sample();
+        db.write(&d).unwrap();
+        db.write(&d).unwrap();
+
+        assert_eq!(db.sum("SELECT count FROM key_counts WHERE scancode = 46"), 10);
+        assert_eq!(db.sum("SELECT COUNT(*) FROM key_counts"), 2);
+        assert_eq!(db.sum("SELECT count FROM shortcuts WHERE combo = 'Ctrl+C'"), 2);
+        assert_eq!(db.sum("SELECT count FROM click_bins WHERE button = 1 AND bx = -1"), 6);
+        assert_eq!(db.sum("SELECT CAST(distance_px * 10 AS INTEGER) FROM mouse_stats"), 210);
+        assert_eq!(db.sum("SELECT right + x2 FROM mouse_stats"), 8);
+        assert_eq!(db.sum("SELECT chars FROM activity"), 12);
+        assert_eq!(db.sum("SELECT active_ms FROM app_stats WHERE exe = 'code.exe'"), 3000);
+    }
+
+    #[test]
+    fn empty_delta_is_noop() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.write(&Delta::default()).unwrap();
+        assert_eq!(db.sum("SELECT COUNT(*) FROM key_counts"), 0);
+    }
+
+    #[test]
+    fn excluded_apps_default_and_override() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(db.excluded_apps().contains(&"keepass.exe".to_string()));
+
+        db.set_setting("excluded_apps", " Foo.EXE, ,bar.exe ").unwrap();
+        assert_eq!(db.excluded_apps(), vec!["foo.exe", "bar.exe"]);
+    }
+
+    #[test]
+    fn reopen_keeps_data() {
+        let path = std::env::temp_dir().join(format!("keystats-test-{}.db", std::process::id()));
+        {
+            let mut db = Db::open(&path).unwrap();
+            db.write(&sample()).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.sum("SELECT SUM(count) FROM key_counts"), 7);
+        drop(db);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    }
+}

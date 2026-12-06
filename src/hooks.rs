@@ -9,14 +9,16 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
-use windows_sys::Win32::Foundation::{GetLastError, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
+    CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT,
+    LLKHF_EXTENDED, LLKHF_INJECTED, WINEVENT_OUTOFCONTEXT,
     LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
     SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
@@ -24,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::aggregator::{Button, Event, Msg, mods};
+use crate::foreground;
 
 /// Os callbacks não recebem contexto, por isso o canal e as opções vivem em estáticos.
 static SENDER: OnceLock<Sender<Msg>> = OnceLock::new();
@@ -55,10 +58,25 @@ pub fn run(tx: Sender<Msg>, count_injected: bool) -> Result<(), String> {
             UnhookWindowsHookEx(kb);
             return Err(format!("SetWindowsHookExW(rato) falhou: {err}"));
         }
+        // Mudanças da janela em foco. Se falhar, as apps ficam todas como "desconhecida",
+        // mas a recolha continua.
+        let fg = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            ptr::null_mut(),
+            Some(foreground_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        send(Event::Foreground { pid: foreground::foreground_pid() });
 
-        // Os hooks LL são chamados enquanto esta thread espera em GetMessageW.
+        // Os hooks são chamados enquanto esta thread espera em GetMessageW.
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {}
 
+        if !fg.is_null() {
+            UnhookWinEvent(fg);
+        }
         UnhookWindowsHookEx(mouse);
         UnhookWindowsHookEx(kb);
     }
@@ -100,6 +118,19 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
     }
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// O nome do executável é resolvido no agregador; aqui só se lê o PID.
+unsafe extern "system" fn foreground_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    send(Event::Foreground { pid: foreground::pid_of(hwnd) });
 }
 
 fn is_held(vk: u16) -> bool {

@@ -1,15 +1,18 @@
 //! Agregação dos eventos em contadores, numa thread própria.
 //!
 //! Os hooks só enviam eventos; aqui decide-se o que conta e em que balde de tempo cai.
-//! Tudo o que se acumula fica no `Delta`, que na fase 2 passa a ser escrito no SQLite.
+//! Tudo o que se acumula fica no `Delta`, que é escrito no SQLite a cada 60 s e ao sair.
 
 use std::collections::HashMap;
+use std::mem;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
+use crate::db::Db;
+use crate::foreground;
 use crate::keys;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,6 +41,8 @@ pub enum Event {
     MouseDown { button: Button, x: i32, y: i32 },
     /// Delta da roda (vertical ou horizontal); 120 = um "clique" de roda.
     Wheel { delta: i16 },
+    /// A janela em foco mudou para um processo com este PID (0 = nenhuma).
+    Foreground { pid: u32 },
 }
 
 pub enum Msg {
@@ -48,12 +53,16 @@ pub enum Msg {
 /// Tamanho de cada célula do heatmap de cliques, em píxeis físicos.
 pub const CLICK_BIN_PX: i32 = 16;
 const WHEEL_DELTA: f64 = 120.0;
+/// Pausas maiores do que isto entre dois inputs não contam como tempo ativo.
+const IDLE_GAP_MS: i64 = 120_000;
 const PRINT_EVERY: Duration = Duration::from_secs(5);
+const FLUSH_EVERY: Duration = Duration::from_secs(60);
 
 /// Baldes de tempo de um evento. `minute_ts`/`hour_ts` em Unix time (UTC);
 /// `day` é a data local no formato AAAAMMDD.
 #[derive(Clone, Copy, Debug)]
 pub struct TimeKey {
+    pub unix_ms: i64,
     pub minute_ts: i64,
     pub hour_ts: i64,
     pub day: u32,
@@ -61,20 +70,22 @@ pub struct TimeKey {
 
 impl TimeKey {
     pub fn now() -> Self {
-        let secs = SystemTime::now()
+        let ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
+            .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
         unsafe { GetLocalTime(&mut st) };
         let day = st.wYear as u32 * 10_000 + st.wMonth as u32 * 100 + st.wDay as u32;
-        Self::new(secs, day)
+        Self::new(ms, day)
     }
 
-    pub fn new(unix_secs: i64, day: u32) -> Self {
+    pub fn new(unix_ms: i64, day: u32) -> Self {
+        let secs = unix_ms.div_euclid(1000);
         Self {
-            minute_ts: unix_secs - unix_secs.rem_euclid(60),
-            hour_ts: unix_secs - unix_secs.rem_euclid(3600),
+            unix_ms,
+            minute_ts: secs - secs.rem_euclid(60),
+            hour_ts: secs - secs.rem_euclid(3600),
             day,
         }
     }
@@ -96,6 +107,13 @@ pub struct MouseHour {
     pub clicks: [u64; 5],
 }
 
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct AppDay {
+    pub keys: u64,
+    pub clicks: u64,
+    pub active_ms: u64,
+}
+
 /// Contadores acumulados desde o último flush.
 #[derive(Default)]
 pub struct Delta {
@@ -104,41 +122,106 @@ pub struct Delta {
     pub clicks: HashMap<(u32, Button, i32, i32), u64>,
     pub mouse: HashMap<i64, MouseHour>,
     pub activity: HashMap<i64, Activity>,
+    /// dia → executável → contadores.
+    pub apps: HashMap<u32, HashMap<String, AppDay>>,
 }
 
-#[derive(Default)]
+impl Delta {
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+            && self.shortcuts.is_empty()
+            && self.clicks.is_empty()
+            && self.mouse.is_empty()
+            && self.activity.is_empty()
+            && self.apps.is_empty()
+    }
+}
+
 pub struct Aggregator {
     last_pos: Option<(i32, i32)>,
+    last_input_ms: Option<i64>,
+    app: String,
+    /// A app em foco está na lista de exclusão: as teclas não contam.
+    excluded: bool,
+    excluded_apps: Vec<String>,
     pub delta: Delta,
 }
 
 impl Aggregator {
+    pub fn new(excluded_apps: Vec<String>) -> Self {
+        Self {
+            last_pos: None,
+            last_input_ms: None,
+            app: foreground::UNKNOWN_APP.to_string(),
+            excluded: false,
+            excluded_apps,
+            delta: Delta::default(),
+        }
+    }
+
     pub fn apply(&mut self, ev: Event, t: TimeKey) {
+        if let Event::Foreground { pid } = ev {
+            self.switch_app(foreground::exe_name(pid), t);
+            return;
+        }
+
+        self.touch(t);
         match ev {
             Event::KeyDown { key, vk, repeat, mods } => {
-                if !repeat {
+                if !repeat && !self.excluded {
                     self.key_down(key, vk, mods, t);
                 }
             }
             Event::MouseMove { x, y } => self.move_to(x, y, t),
             Event::MouseDown { button, x, y } => {
                 self.move_to(x, y, t);
-                let d = &mut self.delta;
                 let bin = (t.day, button, x.div_euclid(CLICK_BIN_PX), y.div_euclid(CLICK_BIN_PX));
-                *d.clicks.entry(bin).or_default() += 1;
-                d.mouse.entry(t.hour_ts).or_default().clicks[button as usize] += 1;
-                d.activity.entry(t.minute_ts).or_default().clicks += 1;
+                *self.delta.clicks.entry(bin).or_default() += 1;
+                self.delta.mouse.entry(t.hour_ts).or_default().clicks[button as usize] += 1;
+                self.delta.activity.entry(t.minute_ts).or_default().clicks += 1;
+                self.app_day(t).clicks += 1;
             }
             Event::Wheel { delta } => {
                 let ticks = (delta as f64).abs() / WHEEL_DELTA;
                 self.delta.mouse.entry(t.hour_ts).or_default().scroll_ticks += ticks;
             }
+            Event::Foreground { .. } => unreachable!(),
         }
+    }
+
+    /// Troca a app em foco. O tempo desde o último input até à troca é da app anterior.
+    pub fn switch_app(&mut self, exe: String, t: TimeKey) {
+        self.touch(t);
+        self.excluded = self.excluded_apps.contains(&exe);
+        self.app = exe;
+    }
+
+    /// Regista um input: o intervalo desde o anterior conta como tempo ativo da app em
+    /// foco, desde que não seja uma pausa longa.
+    fn touch(&mut self, t: TimeKey) {
+        if let Some(last) = self.last_input_ms {
+            let gap = t.unix_ms - last;
+            if (1..=IDLE_GAP_MS).contains(&gap) {
+                self.app_day(t).active_ms += gap as u64;
+            }
+        }
+        self.last_input_ms = Some(t.unix_ms);
+    }
+
+    fn app_day(&mut self, t: TimeKey) -> &mut AppDay {
+        let apps = self.delta.apps.entry(t.day).or_default();
+        // Evita clonar o nome em cada evento quando a entrada já existe.
+        if !apps.contains_key(&self.app) {
+            apps.insert(self.app.clone(), AppDay::default());
+        }
+        apps.get_mut(&self.app).unwrap()
     }
 
     fn key_down(&mut self, key: u16, vk: u16, mods: u8, t: TimeKey) {
         // Eventos injetados por software podem vir sem scan code.
         let key = if key == 0 { keys::key_from_vk(vk) } else { key };
+        self.app_day(t).keys += 1;
+
         let d = &mut self.delta;
         *d.keys.entry((t.hour_ts, key)).or_default() += 1;
 
@@ -205,17 +288,31 @@ impl Aggregator {
         }
         let [l, r, m, x1, x2] = mouse.clicks;
 
+        let mut apps: Vec<(&str, &AppDay)> =
+            d.apps.values().flatten().map(|(exe, a)| (exe.as_str(), a)).collect();
+        apps.sort_by(|a, b| b.1.active_ms.cmp(&a.1.active_ms));
+        let apps: Vec<String> = apps
+            .iter()
+            .take(5)
+            .map(|(exe, a)| format!("{exe} {:.0}s/{}t/{}c", a.active_ms as f64 / 1000.0, a.keys, a.clicks))
+            .collect();
+
         format!(
-            "teclas: {total_keys} (caracteres {chars}, backspace {backspaces})\n\
+            "[desde o último flush] app em foco: {}{}\n\
+             teclas:  {total_keys} (caracteres {chars}, backspace {backspaces})\n\
              top:     {}\n\
              atalhos: {}\n\
-             rato:    {:.0} px, scroll {:.1}, cliques E {l} D {r} M {m} X {}, {} células\n",
+             rato:    {:.0} px, scroll {:.1}, cliques E {l} D {r} M {m} X {}, {} células\n\
+             apps:    {}\n",
+            self.app,
+            if self.excluded { " (excluída)" } else { "" },
             top_keys.join(" · "),
             top_combos.join(" · "),
             mouse.distance_px,
             mouse.scroll_ticks,
             x1 + x2,
             d.clicks.len(),
+            apps.join(" · "),
         )
     }
 }
@@ -242,38 +339,74 @@ fn shortcut(vk: u16, key: u16, m: u8) -> Option<String> {
     Some(s)
 }
 
-/// Loop da thread agregadora. Termina com `Msg::Quit` ou quando o canal fecha.
-pub fn run(rx: Receiver<Msg>, debug: bool) {
-    let mut agg = Aggregator::default();
+/// Escreve o `Delta` e limpa-o. Se falhar, os dados ficam em memória para a próxima vez.
+fn flush(agg: &mut Aggregator, db: &mut Option<Db>, debug: bool) {
+    let Some(db) = db else { return };
+    if agg.delta.is_empty() {
+        return;
+    }
+    let started = Instant::now();
+    match db.write(&agg.delta) {
+        Ok(()) => {
+            mem::take(&mut agg.delta);
+            if debug {
+                println!("[flush] gravado em {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        Err(e) => eprintln!("[flush] erro ao gravar, fica para a próxima: {e}"),
+    }
+}
+
+/// Loop da thread agregadora. Termina com `Msg::Quit` ou quando o canal fecha, depois
+/// de um último flush.
+pub fn run(rx: Receiver<Msg>, mut db: Option<Db>, debug: bool) {
+    let excluded = db.as_ref().map(Db::excluded_apps).unwrap_or_default();
+    let mut agg = Aggregator::new(excluded);
     let mut next_print = Instant::now() + PRINT_EVERY;
+    let mut next_flush = Instant::now() + FLUSH_EVERY;
 
     loop {
-        let wait = next_print.saturating_duration_since(Instant::now());
+        let wait = next_print.min(next_flush).saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(Msg::Input(ev)) => agg.apply(ev, TimeKey::now()),
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        if Instant::now() >= next_print {
+        let now = Instant::now();
+        if now >= next_print {
             if debug {
                 println!("{}", agg.summary());
             }
-            next_print = Instant::now() + PRINT_EVERY;
+            next_print = now + PRINT_EVERY;
+        }
+        if now >= next_flush {
+            flush(&mut agg, &mut db, debug);
+            next_flush = now + FLUSH_EVERY;
         }
     }
 
     if debug {
         println!("--- final ---\n{}", agg.summary());
     }
+    flush(&mut agg, &mut db, debug);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const T: TimeKey = TimeKey { minute_ts: 60, hour_ts: 0, day: 20261206 };
+    const DAY: u32 = 20261206;
+    const T: TimeKey = TimeKey { unix_ms: 60_000, minute_ts: 60, hour_ts: 0, day: DAY };
     const KEY_C: u16 = 0x2E;
     const VK_C: u16 = 0x43;
+
+    fn agg() -> Aggregator {
+        Aggregator::new(vec!["keepass.exe".into()])
+    }
+
+    fn at(ms: i64) -> TimeKey {
+        TimeKey::new(ms, DAY)
+    }
 
     fn down(key: u16, vk: u16, repeat: bool, mods: u8) -> Event {
         Event::KeyDown { key, vk, repeat, mods }
@@ -283,16 +416,20 @@ mod tests {
         a.delta.keys.values().sum()
     }
 
+    fn app<'a>(a: &'a Aggregator, exe: &str) -> &'a AppDay {
+        &a.delta.apps[&DAY][exe]
+    }
+
     #[test]
     fn time_buckets() {
-        let t = TimeKey::new(7_384, 20261206);
+        let t = TimeKey::new(7_384_500, DAY);
         assert_eq!(t.minute_ts, 7_380);
         assert_eq!(t.hour_ts, 7_200);
     }
 
     #[test]
     fn auto_repeat_counts_once() {
-        let mut a = Aggregator::default();
+        let mut a = agg();
         a.apply(down(KEY_C, VK_C, false, 0), T);
         a.apply(down(KEY_C, VK_C, true, 0), T);
         a.apply(down(KEY_C, VK_C, true, 0), T);
@@ -303,7 +440,7 @@ mod tests {
 
     #[test]
     fn chars_and_backspaces() {
-        let mut a = Aggregator::default();
+        let mut a = agg();
         a.apply(down(KEY_C, VK_C, false, 0), T);
         a.apply(down(0x39, keys::VK_SPACE, false, 0), T);
         a.apply(down(0x0E, keys::VK_BACK, false, 0), T);
@@ -314,7 +451,7 @@ mod tests {
 
     #[test]
     fn shortcuts() {
-        let mut a = Aggregator::default();
+        let mut a = agg();
         a.apply(down(KEY_C, VK_C, false, mods::CTRL), T);
         a.apply(down(KEY_C, VK_C, false, mods::CTRL | mods::SHIFT), T);
         // Shift sozinho é escrever, não atalho.
@@ -327,7 +464,7 @@ mod tests {
 
     #[test]
     fn altgr_is_not_a_shortcut() {
-        let mut a = Aggregator::default();
+        let mut a = agg();
         // AltGr+2 = @ no layout PT; o Windows reporta Ctrl+Alt+AltGr em baixo.
         let m = mods::CTRL | mods::ALT | mods::ALTGR;
         a.apply(down(0x03, 0x32, false, m), T);
@@ -337,7 +474,7 @@ mod tests {
 
     #[test]
     fn modifier_alone_is_counted_but_not_a_shortcut() {
-        let mut a = Aggregator::default();
+        let mut a = agg();
         a.apply(down(0x1D, 0xA2, false, mods::CTRL), T);
         assert_eq!(total_keys(&a), 1);
         assert!(a.delta.shortcuts.is_empty());
@@ -345,7 +482,7 @@ mod tests {
 
     #[test]
     fn mouse_distance_and_clicks() {
-        let mut a = Aggregator::default();
+        let mut a = agg();
         a.apply(Event::MouseMove { x: 0, y: 0 }, T);
         a.apply(Event::MouseMove { x: 3, y: 4 }, T);
         a.apply(Event::MouseDown { button: Button::Right, x: -1, y: 17 }, T);
@@ -353,15 +490,58 @@ mod tests {
         assert!((m.distance_px - (5.0 + 4.0_f64.hypot(13.0))).abs() < 1e-9);
         assert_eq!(m.clicks[Button::Right as usize], 1);
         // Coordenadas negativas (monitor à esquerda do principal) arredondam para baixo.
-        assert_eq!(a.delta.clicks[&(T.day, Button::Right, -1, 1)], 1);
+        assert_eq!(a.delta.clicks[&(DAY, Button::Right, -1, 1)], 1);
         assert_eq!(a.delta.activity[&T.minute_ts].clicks, 1);
     }
 
     #[test]
     fn wheel_ticks() {
-        let mut a = Aggregator::default();
+        let mut a = agg();
         a.apply(Event::Wheel { delta: -120 }, T);
         a.apply(Event::Wheel { delta: 60 }, T);
         assert!((a.delta.mouse[&0].scroll_ticks - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn excluded_app_drops_keys_but_keeps_clicks_and_time() {
+        let mut a = agg();
+        a.switch_app("keepass.exe".into(), at(0));
+        a.apply(down(KEY_C, VK_C, false, 0), at(1_000));
+        a.apply(Event::MouseDown { button: Button::Left, x: 0, y: 0 }, at(2_000));
+        assert_eq!(total_keys(&a), 0);
+        assert!(a.delta.activity.values().all(|act| act.keys == 0));
+        let kp = app(&a, "keepass.exe");
+        assert_eq!((kp.keys, kp.clicks, kp.active_ms), (0, 1, 2_000));
+
+        a.switch_app("code.exe".into(), at(3_000));
+        a.apply(down(KEY_C, VK_C, false, 0), at(4_000));
+        assert_eq!(total_keys(&a), 1);
+        assert_eq!(app(&a, "code.exe").keys, 1);
+    }
+
+    #[test]
+    fn active_time_splits_on_switch_and_skips_idle() {
+        let mut a = agg();
+        a.switch_app("code.exe".into(), at(0));
+        a.apply(Event::MouseMove { x: 0, y: 0 }, at(10_000));
+        a.apply(Event::MouseMove { x: 1, y: 0 }, at(15_000));
+        // O tempo até à troca é do code.exe; depois disso é do chrome.exe.
+        a.switch_app("chrome.exe".into(), at(20_000));
+        a.apply(Event::MouseMove { x: 2, y: 0 }, at(21_000));
+        // Pausa maior do que IDLE_GAP_MS: não conta.
+        a.apply(Event::MouseMove { x: 3, y: 0 }, at(21_000 + IDLE_GAP_MS + 1));
+
+        assert_eq!(app(&a, "code.exe").active_ms, 20_000);
+        assert_eq!(app(&a, "chrome.exe").active_ms, 1_000);
+    }
+
+    #[test]
+    fn delta_is_empty_after_take() {
+        let mut a = agg();
+        assert!(a.delta.is_empty());
+        a.apply(down(KEY_C, VK_C, false, 0), T);
+        assert!(!a.delta.is_empty());
+        mem::take(&mut a.delta);
+        assert!(a.delta.is_empty());
     }
 }

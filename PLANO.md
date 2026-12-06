@@ -117,8 +117,12 @@ usadas nela.
 - **Arranque automático:** valor em `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
   ligado e desligado no menu da bandeja.
 - **Sem consola:** `#![windows_subsystem = "windows"]` (exceto com a flag `--debug`).
-- **Lista de exclusão:** por exemplo `keepass.exe` ou `1password.exe`. Enquanto uma destas
-  apps estiver em foco, as teclas não contam.
+- **Lista de exclusão:** por omissão `keepass.exe`, `keepassxc.exe`, `1password.exe` e
+  `bitwarden.exe` (setting `excluded_apps`). Enquanto uma destas apps estiver em foco, as teclas
+  não contam em lado nenhum. Os cliques e o tempo ativo contam.
+- **Tempo ativo por app:** o intervalo entre dois inputs seguidos (teclas, rato, roda) conta
+  para a app em foco, desde que seja ≤ 2 min. Pausas maiores são AFK. Quando muda a app em
+  foco, o tempo até à troca fica com a app anterior.
 
 ## Esquema da base de dados
 
@@ -130,11 +134,11 @@ CREATE TABLE shortcuts    (hour_ts INTEGER, combo TEXT, count INTEGER,      -- "
                            PRIMARY KEY (hour_ts, combo));
 CREATE TABLE click_bins   (day INTEGER, button INTEGER, bx INTEGER, by INTEGER, count INTEGER,
                            PRIMARY KEY (day, button, bx, by));
-CREATE TABLE mouse_stats  (hour_ts INTEGER PRIMARY KEY, distance_px REAL,
-                           scroll_ticks INTEGER, left INTEGER, right INTEGER, middle INTEGER);
+CREATE TABLE mouse_stats  (hour_ts INTEGER PRIMARY KEY, distance_px REAL, scroll_ticks REAL,
+                           left INTEGER, right INTEGER, middle INTEGER, x1 INTEGER, x2 INTEGER);
 CREATE TABLE activity     (minute_ts INTEGER PRIMARY KEY, keys INTEGER, chars INTEGER,
                            backspaces INTEGER, clicks INTEGER);   -- para WPM, AFK e o heatmap hora×dia
-CREATE TABLE app_stats    (day INTEGER, exe TEXT, keys INTEGER, clicks INTEGER, active_secs INTEGER,
+CREATE TABLE app_stats    (day INTEGER, exe TEXT, keys INTEGER, clicks INTEGER, active_ms INTEGER,
                            PRIMARY KEY (day, exe));
 CREATE TABLE monitors     (id INTEGER PRIMARY KEY, left INTEGER, top INTEGER,
                            right INTEGER, bottom INTEGER, seen_at INTEGER);
@@ -196,17 +200,27 @@ Cada fase acaba com algo que funciona e se pode testar.
 - Por fazer: com o rato a mexer, o `TimeKey::now()` corre em cada evento. Se o CPU incomodar,
   pode passar a ser calculado uma vez por lote.
 
-### Fase 2 — Persistência
-- `db.rs`: esquema, WAL, UPSERTs, flush a cada 60 s e ao sair.
-- App em foco + lista de exclusão.
-- Atividade por minuto (teclas, caracteres, backspaces, cliques).
-- Testes unitários do agregador e do `db.rs` com SQLite em memória.
-- **Pronto quando:** depois de uma hora de uso, `stats.db` tem dados coerentes
-  (verificar com `sqlite3`).
+### Fase 2 — Persistência ✅
+- `db.rs`: esquema (versão em `PRAGMA user_version`), WAL + `synchronous = NORMAL`, UPSERTs
+  numa só transação. Se a escrita falhar, o `Delta` fica em memória para a próxima tentativa.
+- Flush a cada 60 s e ao sair. Ao fechar a consola, o handler espera até ~4 s pelo flush final.
+- `foreground.rs` + `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` na thread dos hooks. O nome do
+  `.exe` é resolvido no agregador, não no callback.
+- Lista de exclusão e tempo ativo por app (ver Decisões técnicas).
+- `--db <caminho>` para usar outra base de dados (testes).
+- 15 testes unitários (11 do agregador, 4 do `db.rs`).
+- **Verificado:** release com uma base de dados de teste: depois do flush dos 60 s, as teclas
+  injetadas, o atalho e os cliques reais batem certo entre `key_counts`, `mouse_stats`,
+  `activity`, `click_bins` e `app_stats`. O `.exe` tem agora 1,37 MB (SQLite embebido) e usa
+  1,1 MB de RAM privada.
+- Por fazer: em release (sem consola), desligar o PC ainda pode perder até 60 s. O flush em
+  `WM_QUERYENDSESSION` precisa de uma janela, por isso fica para a fase 3.
+- Para inspecionar a base de dados real: `sqlite3 %LOCALAPPDATA%\KeyStats\stats.db`.
 
 ### Fase 3 — Bandeja
 - Ícone na bandeja com o menu: Abrir · Pausar recolha · Arrancar com o Windows · Sair.
 - Instância única e flush ao encerrar o Windows.
+- Janela invisível para receber `WM_QUERYENDSESSION`/`WM_ENDSESSION` e fazer o flush final.
 - **Pronto quando:** a app corre um dia inteiro na bandeja dentro do orçamento
   (< 8 MB, ~0% CPU no Gestor de Tarefas) e sobrevive a reiniciar o PC.
 
