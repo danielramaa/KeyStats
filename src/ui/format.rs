@@ -44,6 +44,11 @@ pub fn metres(m: f64) -> String {
     s.replace('.', ",")
 }
 
+/// Dia AAAAMMDD → "06/12/2026".
+pub fn day(d: u32) -> String {
+    format!("{:02}/{:02}/{}", d % 100, d / 100 % 100, d / 10_000)
+}
+
 /// Percentagem com uma casa decimal: (1, 8) → "12,5 %". Sem total devolve "—".
 pub fn percent(part: i64, total: i64) -> String {
     if total <= 0 {
@@ -85,6 +90,11 @@ mod tests {
         assert_eq!(compact(9_100), "9,1 mil");
         assert_eq!(compact(12_403), "12 mil");
         assert_eq!(compact(1_234_567), "1,2 M");
+    }
+
+    #[test]
+    fn days() {
+        assert_eq!(day(20261206), "06/12/2026");
     }
 
     #[test]

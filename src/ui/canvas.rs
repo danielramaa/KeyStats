@@ -6,10 +6,9 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, COLOR_BTNSHADOW, COLOR_GRAYTEXT, COLOR_WINDOW, CreateCompatibleBitmap,
-    CreateCompatibleDC, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FillRect, FrameRect, GetSysColor, GetSysColorBrush, PAINTSTRUCT, SRCCOPY,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, COLOR_BTNSHADOW, COLOR_WINDOW, CreateCompatibleBitmap, CreateCompatibleDC,
+    DeleteDC, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush, PAINTSTRUCT, SRCCOPY,
+    SelectObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -59,13 +58,6 @@ pub fn create(parent: HWND, hinstance: HINSTANCE) -> HWND {
             hinstance,
             ptr::null(),
         )
-    }
-}
-
-fn placeholder(view: View) -> &'static str {
-    match view {
-        View::Keyboard | View::Mouse | View::Activity => "",
-        View::Apps => "Lista de aplicações (fase 8)",
     }
 }
 
@@ -131,19 +123,8 @@ fn paint(hwnd: HWND) {
                 View::Keyboard => keyboard_view::paint(mem, &rc, super::FONT.get(), super::LOG_SCALE.get()),
                 View::Mouse => mouse_view::paint(mem, &rc, super::FONT.get(), super::LOG_SCALE.get()),
                 View::Activity => activity_view::paint(mem, &rc, super::FONT.get()),
-                view => {
-                    SetBkMode(mem, TRANSPARENT as i32);
-                    SetTextColor(mem, GetSysColor(COLOR_GRAYTEXT));
-                    let text = wide(placeholder(view));
-                    let mut text_rc = rc;
-                    DrawTextW(
-                        mem,
-                        text.as_ptr(),
-                        -1,
-                        &mut text_rc,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                }
+                // A vista Aplicações usa uma lista no lugar desta área (que fica escondida).
+                View::Apps => {}
             }
             SelectObject(mem, old_font);
             FrameRect(mem, &rc, GetSysColorBrush(COLOR_BTNSHADOW));

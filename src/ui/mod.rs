@@ -6,6 +6,7 @@
 //! Tudo corre na thread da UI (a mesma da bandeja), por isso o estado vive em `thread_local`.
 
 mod activity_view;
+mod apps_view;
 mod canvas;
 mod draw;
 mod format;
@@ -30,7 +31,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx,
+    InitCommonControlsEx, LVIF_STATE, LVIS_SELECTED, LVN_COLUMNCLICK, LVN_ITEMCHANGED, NMHDR,
+    NMLISTVIEW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -42,13 +44,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, MoveWindow, NONCLIENTMETRICSW, RegisterClassW, SM_CXICON, SM_CXSMICON,
     SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SystemParametersInfoW, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETFONT, WM_SETICON,
+    WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY, WM_SETFONT, WM_SETICON,
     WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_OVERLAPPEDWINDOW,
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::aggregator::Msg;
-use crate::db::{Db, Summary};
+use crate::db::Db;
 use crate::{icon, win};
 use list::{Group, row};
 
@@ -60,6 +62,7 @@ const ID_VIEW_FIRST: usize = 100;
 const ID_PERIOD: usize = 110;
 const ID_LOG_SCALE: usize = 111;
 const ID_BUTTONS: usize = 112;
+const ID_APPS: usize = 113;
 const REFRESH_TIMER: usize = 1;
 /// Enquanto a janela está aberta, os números atualizam-se sozinhos.
 const REFRESH_MS: u32 = 60_000;
@@ -110,6 +113,8 @@ struct Controls {
     period_label: HWND,
     period: HWND,
     canvas: HWND,
+    /// Lista das aplicações: ocupa o lugar da área do visual na vista Aplicações.
+    apps_list: HWND,
     panel_title: HWND,
     panel_list: HWND,
 }
@@ -124,6 +129,7 @@ impl Controls {
         period_label: ptr::null_mut(),
         period: ptr::null_mut(),
         canvas: ptr::null_mut(),
+        apps_list: ptr::null_mut(),
         panel_title: ptr::null_mut(),
         panel_list: ptr::null_mut(),
     };
@@ -136,6 +142,7 @@ impl Controls {
             self.period_label,
             self.period,
             self.canvas,
+            self.apps_list,
             self.panel_title,
             self.panel_list,
         ];
@@ -300,6 +307,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             layout();
             0
         }
+        WM_NOTIFY => {
+            let hdr = unsafe { &*(lparam as *const NMHDR) };
+            if hdr.idFrom == ID_APPS {
+                on_apps_notify(hdr.code, lparam);
+            }
+            0
+        }
         WM_COMMAND => {
             on_command(wparam & 0xFFFF, ((wparam >> 16) & 0xFFFF) as u32);
             0
@@ -375,7 +389,8 @@ fn on_create(hwnd: HWND) {
         // Título simples em vez de uma moldura (groupbox): a moldura não pinta o interior e
         // deixava restos ao redimensionar.
         c.panel_title = child(hwnd, hinstance, "STATIC", "Estatística", SS_CENTERIMAGE, 0);
-        c.panel_list = list::create(hwnd, &[("Métrica", false), ("Valor", true)]);
+        c.panel_list = list::create(hwnd, 0, &[("Métrica", false), ("Valor", true)], false);
+        c.apps_list = list::create(hwnd, ID_APPS, &apps_view::COLUMNS, true);
 
         let current = View::ALL.iter().position(|v| *v == VIEW.get()).unwrap_or(0);
         SendMessageW(c.views[current], BM_SETCHECK, BST_CHECKED as usize, 0);
@@ -491,7 +506,10 @@ fn layout() {
         let title_h = s(22);
         MoveWindow(c.panel_title, panel_x, top, panel_w, title_h, 1);
         MoveWindow(c.panel_list, panel_x, top + title_h, panel_w, (content_h - title_h).max(0), 1);
-        MoveWindow(c.canvas, margin, top, (panel_x - 2 * margin).max(0), content_h, 1);
+        let visual_w = (panel_x - 2 * margin).max(0);
+        MoveWindow(c.canvas, margin, top, visual_w, content_h, 1);
+        MoveWindow(c.apps_list, margin, top, visual_w, content_h, 1);
+        list::fit_columns_weighted(c.apps_list, &apps_view::WEIGHTS);
         list::fit_columns(c.panel_list, 0.55);
     }
 }
@@ -533,6 +551,24 @@ fn update_view_controls() {
         ShowWindow(c.log_scale, visible(view.has_heatmap()));
         ShowWindow(c.buttons_label, visible(view == View::Mouse));
         ShowWindow(c.buttons, visible(view == View::Mouse));
+        ShowWindow(c.canvas, visible(view != View::Apps));
+        ShowWindow(c.apps_list, visible(view == View::Apps));
+    }
+}
+
+/// Notificações da lista das aplicações: ordenar pela coluna e mudar a seleção.
+fn on_apps_notify(code: u32, lparam: LPARAM) {
+    let list = CONTROLS.get().apps_list;
+    let nm = unsafe { &*(lparam as *const NMLISTVIEW) };
+    match code {
+        LVN_COLUMNCLICK => apps_view::on_column_click(list, nm.iSubItem as usize),
+        LVN_ITEMCHANGED => {
+            let selection_changed = nm.uChanged & LVIF_STATE != 0 && (nm.uNewState ^ nm.uOldState) & LVIS_SELECTED != 0;
+            if selection_changed && apps_view::on_selection_changed(list) {
+                update_panel();
+            }
+        }
+        _ => {}
     }
 }
 
@@ -555,7 +591,7 @@ fn reload() {
             View::Keyboard => keyboard_view::reload(db, start).ok(),
             View::Mouse => mouse_view::reload(db, start).ok(),
             View::Activity => activity_view::reload(db, start).ok(),
-            _ => db.summary(start).ok().map(|s| vec![Group { title: "Resumo".into(), rows: summary_rows(&s) }]),
+            View::Apps => apps_view::reload(db, start, CONTROLS.get().apps_list).ok(),
         }
     });
     show_groups(groups);
@@ -568,7 +604,7 @@ fn update_panel() {
         View::Keyboard => db.as_ref().map(keyboard_view::panel),
         View::Mouse => Some(mouse_view::panel()),
         View::Activity => Some(activity_view::panel()),
-        _ => None,
+        View::Apps => db.as_ref().map(apps_view::panel),
     });
     if groups.is_some() {
         show_groups(groups);
@@ -625,19 +661,4 @@ fn request_flush() {
             let _ = ack_rx.recv_timeout(Duration::from_millis(500));
         }
     });
-}
-
-fn summary_rows(s: &Summary) -> Vec<Vec<String>> {
-    vec![
-        row("Teclas", format::int(s.keys)),
-        row("Caracteres", format::int(s.chars)),
-        row(
-            "Backspace",
-            format!("{} ({})", format::int(s.backspaces), format::percent(s.backspaces, s.keys)),
-        ),
-        row("Cliques", format::int(s.clicks)),
-        row("Scroll (cliques de roda)", format::int(s.scroll_ticks.round() as i64)),
-        row("Distância do rato", format::metres(s.distance_px * monitors::mm_per_px() / 1000.0)),
-        row("Tempo ativo", format::duration(s.active_ms)),
-    ]
 }

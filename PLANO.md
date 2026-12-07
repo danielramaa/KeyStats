@@ -90,9 +90,9 @@ para o heatmap.
 **Vista Atividade:** à esquerda, uma grelha 7×24 (dia da semana × hora) com intensidade. No
 painel: tempo ativo, primeira/última atividade do dia, maior sessão sem pausas e tempo AFK.
 
-**Vista Aplicações:** à esquerda, uma ListView ordenável (`.exe`, tempo ativo, teclas, cliques).
-No painel: os detalhes da app selecionada, como as horas em que é mais usada e as teclas mais
-usadas nela.
+**Vista Aplicações:** à esquerda, uma ListView ordenável (`.exe`, tempo ativo, % do tempo,
+teclas, cliques). No painel: os detalhes da app selecionada. As teclas e as horas não são
+guardadas por app, só os totais por dia, por isso não há "teclas mais usadas nela".
 
 ## Decisões técnicas
 
@@ -184,7 +184,7 @@ KeyStats/
       monitors.rs       → monitores ligados e mm por píxel
       mouse_view.rs     → heatmap dos cliques + linhas do painel
       activity_view.rs  → grelha 7×24 + sessões + linhas do painel
-      apps_view.rs      → lista de aplicações + linhas do painel       (fase 8)
+      apps_view.rs      → lista ordenável das aplicações + linhas do painel
 ```
 
 ## Fases
@@ -356,9 +356,30 @@ Cada fase acaba com algo que funciona e se pode testar.
   28 dias, média de 5 h 22 min). "Hoje" mostra só a linha de hoje. Minutos reais só com
   movimento do rato apareceram durante o teste.
 
-### Fase 8 — Vista Aplicações
-- ListView ordenável com o nome do `.exe`, tempo ativo, teclas e cliques.
-- Painel com os detalhes da app selecionada.
+### Fase 8 — Vista Aplicações ✅ (falta testar a ordenação à mão)
+- Uma segunda ListView ocupa o lugar da área do visual (que fica escondida nesta vista).
+  - Colunas: Aplicação, Tempo ativo, % do tempo, Teclas e Cliques.
+  - **Ordenação:** clicar num cabeçalho ordena por essa coluna, e clicar outra vez inverte.
+    Os números começam do maior e o nome de A a Z. A seta aparece no cabeçalho.
+  - Os empates desempatam pelo nome. A ordem e a app selecionada mantêm-se ao mudar de
+    período.
+- Painel:
+  - **app selecionada:** tempo ativo, % do total, teclas, cliques, teclas e cliques por
+    minuto, dias em que foi usada, média por dia, último dia e dia com mais uso;
+  - nas apps da lista de exclusão, as teclas aparecem como "não contadas" (0 não quer dizer
+    que não escreveste);
+  - **Resumo:** apps usadas, tempo ativo total e a mais usada.
+- "(nenhuma)" aparece como "(sem janela em foco)" (ambiente de trabalho, ecrã de bloqueio).
+- `list.rs`: lista sem grupos, seleção, seta de ordenação e larguras por pesos.
+  `WM_NOTIFY` (`LVN_COLUMNCLICK`, `LVN_ITEMCHANGED`) com as notificações ignoradas enquanto
+  a lista é preenchida.
+- Com as quatro vistas feitas, o resumo genérico (`Db::summary`) e o texto provisório da área
+  do visual foram removidos.
+- 45 testes (+ consultas das apps, ordenação, formato de datas).
+- **Verificado** com 30 dias sintéticos de 8 apps: a lista vem ordenada por tempo com a seta,
+  e selecionar com ↓ mostra os detalhes certos (60,0 teclas/min e 2,0 cliques/min no
+  `code.exe`, iguais aos gerados). O clique no cabeçalho não dá para simular de outro
+  processo, mas a ordenação tem teste unitário.
 
 ### Fase 9 — Acabamentos
 - Exportar CSV (do período escolhido).

@@ -117,17 +117,18 @@ pub struct MouseTotals {
     pub clicks: [i64; 5],
 }
 
-/// Totais de um período, para o painel Estatística.
+/// Uma aplicação num período, a partir de `app_stats`.
 #[derive(Default, Debug, Clone, PartialEq)]
-pub struct Summary {
+pub struct AppTotal {
+    pub exe: String,
     pub keys: i64,
-    pub chars: i64,
-    pub backspaces: i64,
     pub clicks: i64,
-    pub distance_px: f64,
-    pub scroll_ticks: f64,
     pub active_ms: i64,
+    /// Dias (locais) em que esteve em foco.
+    pub days: i64,
+    pub last_day: u32,
 }
+
 
 impl Db {
     /// `%LOCALAPPDATA%\KeyStats\stats.db`
@@ -259,29 +260,6 @@ impl Db {
         )
     }
 
-    pub fn summary(&self, p: PeriodStart) -> rusqlite::Result<Summary> {
-        let mut s = Summary::default();
-        (s.keys, s.chars, s.backspaces, s.clicks) = self.conn.query_row(
-            "SELECT COALESCE(SUM(keys), 0), COALESCE(SUM(chars), 0),
-                    COALESCE(SUM(backspaces), 0), COALESCE(SUM(clicks), 0)
-             FROM activity WHERE minute_ts >= ?1",
-            [p.ts],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
-        (s.distance_px, s.scroll_ticks) = self.conn.query_row(
-            "SELECT COALESCE(SUM(distance_px), 0.0), COALESCE(SUM(scroll_ticks), 0.0)
-             FROM mouse_stats WHERE hour_ts >= ?1",
-            [p.ts],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        s.active_ms = self.conn.query_row(
-            "SELECT COALESCE(SUM(active_ms), 0) FROM app_stats WHERE day >= ?1",
-            [p.day],
-            |r| r.get(0),
-        )?;
-        Ok(s)
-    }
-
     /// Total por tecla, do mais usado para o menos usado.
     pub fn key_totals(&self, p: PeriodStart) -> rusqlite::Result<Vec<(u16, i64)>> {
         let mut st = self.conn.prepare_cached(
@@ -391,6 +369,37 @@ impl Db {
         )
     }
 
+    /// Totais por aplicação (a chave primária é (dia, exe), por isso `COUNT(*)` são os dias).
+    pub fn app_totals(&self, p: PeriodStart) -> rusqlite::Result<Vec<AppTotal>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT exe, SUM(keys), SUM(clicks), SUM(active_ms), COUNT(*), MAX(day)
+             FROM app_stats WHERE day >= ?1 GROUP BY exe",
+        )?;
+        st.query_map([p.day], |r| {
+            Ok(AppTotal {
+                exe: r.get(0)?,
+                keys: r.get(1)?,
+                clicks: r.get(2)?,
+                active_ms: r.get(3)?,
+                days: r.get(4)?,
+                last_day: r.get(5)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Dia (AAAAMMDD) com mais tempo ativo nesta aplicação.
+    pub fn app_best_day(&self, exe: &str, p: PeriodStart) -> rusqlite::Result<Option<(u32, i64)>> {
+        self.conn
+            .query_row(
+                "SELECT day, active_ms FROM app_stats WHERE exe = ?1 AND day >= ?2
+                 ORDER BY active_ms DESC, day DESC LIMIT 1",
+                params![exe, p.day],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
     /// Formata um Unix time na hora local com o `strftime` do SQLite (ex.: "%H:%M").
     pub fn local_time(&self, ts: i64, format: &str) -> rusqlite::Result<String> {
         self.conn.query_row("SELECT strftime(?2, ?1, 'unixepoch', 'localtime')", params![ts, format], |r| {
@@ -487,17 +496,20 @@ mod tests {
     }
 
     #[test]
-    fn summary_sums_everything_since_start() {
+    fn queries_respect_period_start() {
         let mut db = Db::open_in_memory().unwrap();
         db.write(&sample()).unwrap();
         let all = PeriodStart { ts: 0, day: 0 };
-        let s = db.summary(all).unwrap();
-        assert_eq!((s.keys, s.chars, s.backspaces, s.clicks), (7, 6, 1, 4));
-        assert_eq!((s.distance_px, s.scroll_ticks, s.active_ms), (10.5, 1.5, 1500));
+        assert_eq!(db.typing(all, 0).unwrap().chars, 6);
+        assert_eq!(db.active_ms(all).unwrap(), 1500);
 
         // Um período que começa depois dos dados não tem nada.
         let later = PeriodStart { ts: 7200, day: 20261207 };
-        assert_eq!(db.summary(later).unwrap(), Summary::default());
+        assert!(db.key_totals(later).unwrap().is_empty());
+        assert_eq!(db.typing(later, 0).unwrap(), Typing::default());
+        assert_eq!(db.mouse_totals(later).unwrap(), MouseTotals::default());
+        assert_eq!(db.active_ms(later).unwrap(), 0);
+        assert!(db.app_totals(later).unwrap().is_empty());
     }
 
     #[test]
@@ -572,6 +584,28 @@ mod tests {
 
         assert_eq!(db.active_ms(all).unwrap(), 9000);
         assert_eq!(db.local_time(0, "%Y").unwrap().len(), 4);
+    }
+
+    #[test]
+    fn app_queries() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut d = Delta::default();
+        let app = |keys, clicks, active_ms| AppDay { keys, clicks, active_ms };
+        d.apps.entry(20261201).or_default().insert("code.exe".into(), app(100, 10, 60_000));
+        d.apps.entry(20261202).or_default().insert("code.exe".into(), app(50, 5, 120_000));
+        d.apps.entry(20261202).or_default().insert("chrome.exe".into(), app(7, 30, 30_000));
+        db.write(&d).unwrap();
+
+        let mut apps = db.app_totals(PeriodStart { ts: 0, day: 0 }).unwrap();
+        apps.sort_by(|a, b| a.exe.cmp(&b.exe));
+        assert_eq!(apps.len(), 2);
+        let code = &apps[1];
+        assert_eq!((code.keys, code.clicks, code.active_ms, code.days, code.last_day), (150, 15, 180_000, 2, 20261202));
+
+        let from_2nd = PeriodStart { ts: 0, day: 20261202 };
+        assert_eq!(db.app_totals(from_2nd).unwrap().iter().find(|a| a.exe == "code.exe").unwrap().days, 1);
+        assert_eq!(db.app_best_day("code.exe", PeriodStart { ts: 0, day: 0 }).unwrap(), Some((20261202, 120_000)));
+        assert_eq!(db.app_best_day("nada.exe", from_2nd).unwrap(), None);
     }
 
     #[test]
