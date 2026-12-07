@@ -79,9 +79,91 @@ pub fn pixels(size: usize, paused: bool) -> Vec<u32> {
     px
 }
 
+/// Ficheiro .ico com estes tamanhos, em BMP de 32 bits (com alfa). Só usado para gerar
+/// `res/app.ico` (ver o teste `write_app_icon`).
+#[cfg(test)]
+pub fn ico_bytes(sizes: &[usize]) -> Vec<u8> {
+    let image = |size: usize| {
+        let mask_row = size.div_ceil(32) * 4;
+        let mut out = Vec::new();
+        // BITMAPINFOHEADER: a altura conta a imagem e a máscara, por isso é o dobro.
+        for v in [40u32, size as u32, size as u32 * 2] {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend(1u16.to_le_bytes());
+        out.extend(32u16.to_le_bytes());
+        for v in [0u32, (size * size * 4 + mask_row * size) as u32, 0, 0, 0, 0] {
+            out.extend(v.to_le_bytes());
+        }
+        // Píxeis de baixo para cima; 0xAARRGGBB em little endian já é BGRA.
+        let px = pixels(size, false);
+        for row in px.chunks(size).rev() {
+            for p in row {
+                out.extend(p.to_le_bytes());
+            }
+        }
+        // Máscara AND: 1 onde é transparente (para leitores antigos que ignoram o alfa).
+        for row in px.chunks(size).rev() {
+            let mut bits = vec![0u8; mask_row];
+            for (x, p) in row.iter().enumerate() {
+                if p >> 24 == 0 {
+                    bits[x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+            out.extend(bits);
+        }
+        out
+    };
+
+    let images: Vec<Vec<u8>> = sizes.iter().map(|&s| image(s)).collect();
+    let mut out = Vec::new();
+    for v in [0u16, 1, sizes.len() as u16] {
+        out.extend(v.to_le_bytes());
+    }
+    let mut offset = 6 + 16 * sizes.len();
+    for (&size, data) in sizes.iter().zip(&images) {
+        // 256 escreve-se como 0.
+        let dim = if size >= 256 { 0 } else { size as u8 };
+        out.extend([dim, dim, 0, 0]);
+        out.extend(1u16.to_le_bytes());
+        out.extend(32u16.to_le_bytes());
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend((offset as u32).to_le_bytes());
+        offset += data.len();
+    }
+    for data in images {
+        out.extend(data);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const APP_ICON_SIZES: [usize; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
+
+    #[test]
+    fn ico_structure() {
+        let ico = ico_bytes(&[16, 256]);
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 2, 0]);
+        // 1.ª entrada: 16×16; 2.ª: 256 escrito como 0.
+        assert_eq!(&ico[6..8], &[16, 16]);
+        assert_eq!(&ico[22..24], &[0, 0]);
+        let size16 = u32::from_le_bytes(ico[14..18].try_into().unwrap()) as usize;
+        assert_eq!(size16, 40 + 16 * 16 * 4 + 4 * 16);
+        let offset2 = u32::from_le_bytes(ico[34..38].try_into().unwrap()) as usize;
+        assert_eq!(offset2, 6 + 32 + size16);
+        assert_eq!(ico.len(), offset2 + 40 + 256 * 256 * 4 + 32 * 256);
+    }
+
+    /// Regenera `res/app.ico` (o ícone do .exe): `cargo test write_app_icon -- --ignored`
+    #[test]
+    #[ignore]
+    fn write_app_icon() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("res").join("app.ico");
+        std::fs::write(path, ico_bytes(&APP_ICON_SIZES)).unwrap();
+    }
 
     #[test]
     fn shape() {

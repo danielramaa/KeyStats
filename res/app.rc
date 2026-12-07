@@ -1,0 +1,33 @@
+// Recursos do executável: o ícone (que o Explorador mostra) e a informação de versão (a
+// "Descrição" é o nome que aparece no Gestor de Tarefas).
+// app.ico é gerado por: cargo test write_app_icon -- --ignored
+
+1 ICON "res/app.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // 0816 = português (Portugal), 04B0 = Unicode
+        BLOCK "081604B0"
+        BEGIN
+            VALUE "FileDescription", "KeyStats"
+            VALUE "ProductName", "KeyStats"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "ProductVersion", "0.1.0"
+            VALUE "OriginalFilename", "keystats.exe"
+            VALUE "InternalName", "keystats"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x816, 1200
+    END
+END

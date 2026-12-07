@@ -47,6 +47,16 @@ pub fn enable(name: &str, exe: &Path) -> Result<(), u32> {
     if r == ERROR_SUCCESS { Ok(()) } else { Err(r) }
 }
 
+/// Liga ou desliga o arranque com o Windows do `.exe` que está a correr.
+pub fn set(on: bool) -> Result<(), String> {
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        enable(VALUE_NAME, &exe).map_err(|code| format!("erro {code}"))
+    } else {
+        disable(VALUE_NAME).map_err(|code| format!("erro {code}"))
+    }
+}
+
 pub fn disable(name: &str) -> Result<(), u32> {
     let (key, name) = (wide(RUN_KEY), wide(name));
     let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };

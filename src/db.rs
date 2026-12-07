@@ -5,6 +5,7 @@
 //! para a próxima tentativa.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -87,6 +88,18 @@ pub struct Db {
     conn: Connection,
 }
 
+/// Lista de executáveis escrita por uma pessoa: separada por vírgulas ou linhas, sem
+/// espaços, em minúsculas e sem repetidos.
+pub fn parse_app_list(raw: &str) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    for app in raw.split([',', '\n', '\r']).map(|s| s.trim().to_lowercase()) {
+        if !app.is_empty() && !apps.contains(&app) {
+            apps.push(app);
+        }
+    }
+    apps
+}
+
 /// Início de um período: a meia-noite local em Unix time e o dia (AAAAMMDD) correspondente.
 /// `ts = 0, day = 0` é "desde sempre".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +169,9 @@ impl Db {
         // journal_mode devolve uma linha, por isso não pode ir num execute.
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
+        // A janela e o agregador têm ligações próprias: se uma estiver a escrever, a outra
+        // espera em vez de falhar logo.
+        conn.busy_timeout(Duration::from_secs(3))?;
 
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < SCHEMA_VERSION {
@@ -360,6 +376,17 @@ impl Db {
         st.query_map([p.ts], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
     }
 
+    /// Minutos ativos por dia local ("AAAA-MM-DD") e hora local, por ordem (para exportar).
+    pub fn activity_by_day_hour(&self, p: PeriodStart) -> rusqlite::Result<Vec<(String, u32, i64)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT strftime('%Y-%m-%d', minute_ts, 'unixepoch', 'localtime') AS d,
+                    CAST(strftime('%H', minute_ts, 'unixepoch', 'localtime') AS INTEGER) AS h,
+                    COUNT(*)
+             FROM activity WHERE minute_ts >= ?1 GROUP BY d, h ORDER BY d, h",
+        )?;
+        st.query_map([p.ts], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+    }
+
     /// Tempo ativo (pausas ≤ 2 min entre inputs) desde o dia do período.
     pub fn active_ms(&self, p: PeriodStart) -> rusqlite::Result<i64> {
         self.conn.query_row(
@@ -413,7 +440,6 @@ impl Db {
             .optional()
     }
 
-    #[allow(dead_code)] // usado pela janela de opções (fase 9)
     pub fn set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -430,10 +456,32 @@ impl Db {
             .ok()
             .flatten()
             .unwrap_or_else(|| DEFAULT_EXCLUDED_APPS.to_string());
-        raw.split(',')
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect()
+        parse_app_list(&raw)
+    }
+
+    pub fn set_excluded_apps(&self, apps: &[String]) -> rusqlite::Result<()> {
+        self.set_setting("excluded_apps", &apps.join(","))
+    }
+
+    /// Contar também input gerado por software (setting `count_injected`).
+    pub fn count_injected(&self) -> bool {
+        self.setting("count_injected").ok().flatten().as_deref() == Some("1")
+    }
+
+    pub fn set_count_injected(&self, on: bool) -> rusqlite::Result<()> {
+        self.set_setting("count_injected", if on { "1" } else { "0" })
+    }
+
+    /// Apaga todas as estatísticas (as definições ficam) e devolve o espaço ao disco.
+    pub fn delete_all(&mut self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             DELETE FROM key_counts; DELETE FROM shortcuts; DELETE FROM click_bins;
+             DELETE FROM mouse_stats; DELETE FROM activity; DELETE FROM app_stats;
+             DELETE FROM monitors;
+             COMMIT;",
+        )?;
+        self.conn.execute_batch("VACUUM;")
     }
 
     #[cfg(test)]
@@ -493,6 +541,35 @@ mod tests {
 
         db.set_setting("excluded_apps", " Foo.EXE, ,bar.exe ").unwrap();
         assert_eq!(db.excluded_apps(), vec!["foo.exe", "bar.exe"]);
+
+        // Uma lista vazia guardada fica vazia (não volta à lista por omissão).
+        db.set_excluded_apps(&[]).unwrap();
+        assert!(db.excluded_apps().is_empty());
+    }
+
+    #[test]
+    fn app_list_from_text() {
+        assert_eq!(parse_app_list("KeePass.exe\r\n\r\n bitwarden.exe ,keepass.exe"), vec!["keepass.exe", "bitwarden.exe"]);
+    }
+
+    #[test]
+    fn count_injected_setting() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(!db.count_injected());
+        db.set_count_injected(true).unwrap();
+        assert!(db.count_injected());
+    }
+
+    #[test]
+    fn delete_all_keeps_settings() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.write(&sample()).unwrap();
+        db.set_count_injected(true).unwrap();
+        db.delete_all().unwrap();
+        for table in ["key_counts", "shortcuts", "click_bins", "mouse_stats", "activity", "app_stats"] {
+            assert_eq!(db.sum(&format!("SELECT COUNT(*) FROM {table}")), 0, "{table}");
+        }
+        assert!(db.count_injected());
     }
 
     #[test]

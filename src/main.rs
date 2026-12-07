@@ -126,12 +126,13 @@ fn main() {
     let quit_tx = tx.clone();
     let ui_context = ui::Context { db_path: args.db_path.clone(), tx: tx.clone() };
 
+    // A opção da linha de comandos ou a definição guardada (janela de opções).
+    let count_injected = args.count_injected || db.as_ref().is_some_and(Db::count_injected);
     let debug = args.debug;
     let aggregator = thread::Builder::new()
         .name("aggregator".into())
         .spawn(move || aggregator::run(rx, db, debug))
         .expect("não foi possível criar a thread agregadora");
-    let count_injected = args.count_injected;
     let hooks = thread::Builder::new()
         .name("hooks".into())
         .spawn(move || {

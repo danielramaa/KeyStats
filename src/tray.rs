@@ -37,6 +37,7 @@ const ID_OPEN: usize = 1;
 const ID_PAUSE: usize = 2;
 const ID_AUTOSTART: usize = 3;
 const ID_QUIT: usize = 4;
+const ID_OPTIONS: usize = 5;
 
 static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -116,9 +117,11 @@ unsafe fn create_and_loop() -> Result<(), String> {
 
         let mut msg: MSG = mem::zeroed();
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-            // Tab e setas entre os controlos da janela principal.
-            let main = ui::main_window();
-            if !main.is_null() && IsDialogMessageW(main, &msg) != 0 {
+            // Tab, setas, Enter e Esc entre os controlos das janelas (opções primeiro).
+            let handled = [ui::options_window(), ui::main_window()]
+                .into_iter()
+                .any(|w| !w.is_null() && IsDialogMessageW(w, &msg) != 0);
+            if handled {
                 continue;
             }
             TranslateMessage(&msg);
@@ -149,7 +152,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_QUIT_REQUEST => {
-            unsafe { DestroyWindow(hwnd) };
+            quit(hwnd);
             0
         }
         // Deixa o Windows terminar a sessão; o flush é feito em WM_ENDSESSION.
@@ -186,6 +189,7 @@ fn show_menu(hwnd: HWND) {
         append(menu, MF_STRING | MF_DEFAULT, ID_OPEN, "Abrir");
         append(menu, MF_STRING | checked(paused), ID_PAUSE, "Pausar recolha");
         append(menu, MF_STRING | checked(autostart_on), ID_AUTOSTART, "Arrancar com o Windows");
+        append(menu, MF_STRING, ID_OPTIONS, "Opções…");
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         append(menu, MF_STRING, ID_QUIT, "Sair");
 
@@ -214,10 +218,17 @@ fn show_menu(hwnd: HWND) {
             update_icon(hwnd);
         }
         ID_AUTOSTART => set_autostart(!autostart_on),
-        ID_QUIT => unsafe {
-            DestroyWindow(hwnd);
-        },
+        ID_OPTIONS => ui::open_options(),
+        ID_QUIT => quit(hwnd),
         _ => {}
+    }
+}
+
+/// Sai (destrói a janela da bandeja e com ela a principal), a não ser que haja um diálogo
+/// aberto: nesse caso a UI volta a pedir a saída quando ele fechar.
+fn quit(hwnd: HWND) {
+    if ui::can_quit_now() {
+        unsafe { DestroyWindow(hwnd) };
     }
 }
 
@@ -227,16 +238,7 @@ unsafe fn append(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str) {
 }
 
 fn set_autostart(enable: bool) {
-    let result = if enable {
-        std::env::current_exe()
-            .map_err(|e| e.to_string())
-            .and_then(|exe| {
-                autostart::enable(autostart::VALUE_NAME, &exe).map_err(|c| format!("erro {c}"))
-            })
-    } else {
-        autostart::disable(autostart::VALUE_NAME).map_err(|c| format!("erro {c}"))
-    };
-    if let Err(e) = result {
+    if let Err(e) = autostart::set(enable) {
         win::message_box(&format!("Não foi possível alterar o arranque automático: {e}"), true);
     }
 }

@@ -170,13 +170,15 @@ KeyStats/
     db.rs               → esquema, migrações, UPSERTs, queries para a UI
     autostart.rs        → chave Run no registo
     tray.rs             → ícone e menu da bandeja, janela invisível (fim de sessão)
-    icon.rs             → ícone desenhado em código (azul / cinzento em pausa)
+    icon.rs             → ícone desenhado em código (azul / cinzento em pausa) e o .ico do .exe
     win.rs              → utilitários Win32 (strings UTF-16, MessageBox, instância única)
     ui/
       mod.rs            → janela principal: botões de vista, período, layout, DPI, refresh
       canvas.rs         → área do visual (GDI com double buffering)
       list.rs           → ListView em modo relatório (painel e tabelas)
       format.rs         → números à portuguesa (42 318, 6,2 %, 3 h 05 min)
+      options.rs        → janela de opções
+      export.rs         → exportar a vista atual para CSV
       draw.rs           → texto, legenda e tooltip partilhados pelos heatmaps
       heat.rs           → escala de cores
       keyboard_view.rs  → heatmap do teclado + linhas do painel
@@ -381,10 +383,38 @@ Cada fase acaba com algo que funciona e se pode testar.
   `code.exe`, iguais aos gerados). O clique no cabeçalho não dá para simular de outro
   processo, mas a ordenação tem teste unitário.
 
-### Fase 9 — Acabamentos
-- Exportar CSV (do período escolhido).
-- Janela de opções: lista de exclusão, contar eventos injetados, apagar dados.
-- Ícone final e README.
+### Fase 9 — Acabamentos ✅
+- **Opções** (`options.rs`), a partir do botão por baixo do painel ou do menu da bandeja:
+  - arranque com o Windows, input gerado por programas, lista de exclusão (uma app por linha,
+    normalizada para minúsculas e sem repetidos) e "Apagar todos os dados…" (com
+    confirmação);
+  - aplicam-se logo: `hooks::set_count_injected`, `Msg::SetExcluded` (também à app em foco),
+    e o input injetado passou a ser guardado (`count_injected`), além do `--count-injected`;
+  - apagar é feito pelo agregador (`Msg::DeleteAll`), que também limpa a memória, e faz
+    `VACUUM`. As opções ficam;
+  - a janela principal fica desativada enquanto as opções estão abertas; Tab, Enter e Esc
+    funcionam (`IsDialogMessageW` para as duas janelas).
+- **Exportar CSV** (`export.rs`): a vista atual no período escolhido. Usa `;`, vírgula decimal
+  e UTF-8 com BOM (Excel em português), com o diálogo de guardar do Windows e um nome
+  sugerido (`keystats-teclado-30-dias-2026-12-07.csv`).
+- **Diálogos modais e sair:** "Sair" com o diálogo de guardar ou uma MessageBox abertos fica
+  pendente até fecharem (`ui::modal`). Antes crashava: a janela principal era destruída
+  com o diálogo a correr dentro do `WM_COMMAND` dela. Os dados para exportar também são lidos
+  antes de o diálogo abrir, para a ligação à base de dados não ficar emprestada durante ele.
+- **Ícone e versão no .exe:** `res/app.ico` (8 tamanhos de 16 a 256 px, gerado do mesmo
+  desenho por `cargo test write_app_icon -- --ignored`) e `VERSIONINFO` (a "Descrição"
+  KeyStats é o nome que aparece no Gestor de Tarefas), compilados com `embed-resource`.
+- `busy_timeout` de 3 s nas ligações: a da janela e a do agregador já não falham se
+  escreverem ao mesmo tempo.
+- README com uso, privacidade, opções, CSV, compilação e limitações.
+- 52 testes (+ CSV, exportação das 4 vistas, definições, apagar, lista de apps, ícone).
+- **Verificado** (release, de ponta a ponta):
+  - opções guardadas e aplicadas: as F24 injetadas passaram a contar sem reiniciar;
+  - CSV exportado com BOM, `;` e vírgula decimal;
+  - "Apagar" pôs as F24 a 0 e manteve as opções;
+  - sair com as opções abertas, e com o diálogo de guardar aberto (depois de ele fechar),
+    termina com código 0.
+  - `.exe` com 1,85 MB.
 
 ## Ideias para depois
 

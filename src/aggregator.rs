@@ -51,6 +51,10 @@ pub enum Msg {
     ResetIdle,
     /// Grava já (a janela vai ler a base de dados) e responde pelo canal.
     Flush(Sender<()>),
+    /// Nova lista de exclusão (janela de opções).
+    SetExcluded(Vec<String>),
+    /// Apaga as estatísticas (em memória e na base de dados) e responde com o resultado.
+    DeleteAll(Sender<Result<(), String>>),
     Quit,
 }
 
@@ -201,6 +205,12 @@ impl Aggregator {
         self.touch(t);
         self.excluded = self.excluded_apps.contains(&exe);
         self.app = exe;
+    }
+
+    /// Troca a lista de exclusão; aplica-se logo à app que está em foco.
+    pub fn set_excluded(&mut self, apps: Vec<String>) {
+        self.excluded = apps.contains(&self.app);
+        self.excluded_apps = apps;
     }
 
     /// Regista um input: o intervalo desde o anterior conta como tempo ativo da app em
@@ -381,6 +391,15 @@ pub fn run(rx: Receiver<Msg>, mut db: Option<Db>, debug: bool) {
                 flush(&mut agg, &mut db, debug);
                 let _ = ack.send(());
             }
+            Ok(Msg::SetExcluded(apps)) => agg.set_excluded(apps),
+            Ok(Msg::DeleteAll(ack)) => {
+                mem::take(&mut agg.delta);
+                let result = match db.as_mut() {
+                    Some(db) => db.delete_all().map_err(|e| e.to_string()),
+                    None => Err("a base de dados não está aberta".into()),
+                };
+                let _ = ack.send(result);
+            }
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -545,6 +564,19 @@ mod tests {
 
         assert_eq!(app(&a, "code.exe").active_ms, 20_000);
         assert_eq!(app(&a, "chrome.exe").active_ms, 1_000);
+    }
+
+    #[test]
+    fn exclusion_list_applies_to_the_current_app() {
+        let mut a = agg();
+        a.switch_app("notes.exe".into(), at(0));
+        a.apply(down(KEY_C, VK_C, false, 0), at(1_000));
+        a.set_excluded(vec!["notes.exe".into()]);
+        a.apply(down(KEY_C, VK_C, false, 0), at(2_000));
+        assert_eq!(total_keys(&a), 1);
+        a.set_excluded(Vec::new());
+        a.apply(down(KEY_C, VK_C, false, 0), at(3_000));
+        assert_eq!(total_keys(&a), 2);
     }
 
     #[test]

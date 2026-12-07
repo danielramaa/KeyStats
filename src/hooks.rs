@@ -92,6 +92,15 @@ pub fn stop() {
     }
 }
 
+/// Contar também input gerado por software (janela de opções). Aplica-se logo.
+pub fn set_count_injected(on: bool) {
+    COUNT_INJECTED.store(on, Ordering::Relaxed);
+}
+
+pub fn count_injected() -> bool {
+    COUNT_INJECTED.load(Ordering::Relaxed)
+}
+
 /// Em pausa os hooks continuam instalados, mas não enviam teclas nem rato.
 pub fn set_paused(paused: bool) {
     PAUSED.store(paused, Ordering::Relaxed);

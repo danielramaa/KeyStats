@@ -9,6 +9,7 @@ mod activity_view;
 mod apps_view;
 mod canvas;
 mod draw;
+mod export;
 mod format;
 mod heat;
 mod keyboard_view;
@@ -16,6 +17,7 @@ mod layout_pt;
 mod list;
 mod monitors;
 mod mouse_view;
+mod options;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -36,7 +38,7 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
+    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
     BS_PUSHLIKE, CB_ADDSTRING, SW_HIDE, SW_SHOW,
     CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetSystemMetrics, GetWindowRect,
@@ -63,6 +65,8 @@ const ID_PERIOD: usize = 110;
 const ID_LOG_SCALE: usize = 111;
 const ID_BUTTONS: usize = 112;
 const ID_APPS: usize = 113;
+const ID_EXPORT: usize = 114;
+const ID_OPTIONS: usize = 115;
 const REFRESH_TIMER: usize = 1;
 /// Enquanto a janela está aberta, os números atualizam-se sozinhos.
 const REFRESH_MS: u32 = 60_000;
@@ -84,6 +88,16 @@ impl View {
             View::Mouse => "Rato",
             View::Activity => "Atividade",
             View::Apps => "Aplicações",
+        }
+    }
+
+    /// Para nomes de ficheiro (sem acentos nem espaços).
+    fn slug(self) -> &'static str {
+        match self {
+            View::Keyboard => "teclado",
+            View::Mouse => "rato",
+            View::Activity => "atividade",
+            View::Apps => "aplicacoes",
         }
     }
 
@@ -117,6 +131,8 @@ struct Controls {
     apps_list: HWND,
     panel_title: HWND,
     panel_list: HWND,
+    export: HWND,
+    options: HWND,
 }
 
 impl Controls {
@@ -132,6 +148,8 @@ impl Controls {
         apps_list: ptr::null_mut(),
         panel_title: ptr::null_mut(),
         panel_list: ptr::null_mut(),
+        export: ptr::null_mut(),
+        options: ptr::null_mut(),
     };
 
     fn children(&self) -> impl Iterator<Item = HWND> {
@@ -145,6 +163,8 @@ impl Controls {
             self.apps_list,
             self.panel_title,
             self.panel_list,
+            self.export,
+            self.options,
         ];
         self.views.into_iter().chain(fixed)
     }
@@ -223,6 +243,52 @@ pub fn open() {
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
         SetForegroundWindow(hwnd);
+    }
+}
+
+thread_local! {
+    /// Diálogos modais abertos (guardar, MessageBox). Destruir as janelas a meio de um deles
+    /// crashava a app (o diálogo de guardar corre dentro do WM_COMMAND da janela principal).
+    static MODAL_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Pediram para sair com um diálogo aberto: sai quando ele fechar.
+    static QUIT_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Corre um diálogo modal. Se pedirem para sair entretanto, a saída fica para quando fechar.
+fn modal<T>(dialog: impl FnOnce() -> T) -> T {
+    MODAL_DEPTH.set(MODAL_DEPTH.get() + 1);
+    let result = dialog();
+    MODAL_DEPTH.set(MODAL_DEPTH.get() - 1);
+    if MODAL_DEPTH.get() == 0 && QUIT_PENDING.replace(false) {
+        crate::tray::request_quit();
+    }
+    result
+}
+
+/// A bandeja pergunta antes de sair. `false` se há um diálogo aberto: nesse caso a app sai
+/// sozinha quando ele fechar.
+pub fn can_quit_now() -> bool {
+    if MODAL_DEPTH.get() > 0 {
+        QUIT_PENDING.set(true);
+        return false;
+    }
+    true
+}
+
+/// Janela de opções, se estiver aberta (para o `IsDialogMessageW` do loop de mensagens).
+pub fn options_window() -> HWND {
+    options::window()
+}
+
+/// Abre as opções, por cima da janela principal se estiver aberta.
+pub fn open_options() {
+    options::open(main_window());
+}
+
+/// Os dados mudaram por fora (ex.: foram apagados): volta a ler se a janela estiver aberta.
+fn data_changed() {
+    if !main_window().is_null() {
+        refresh();
     }
 }
 
@@ -391,6 +457,9 @@ fn on_create(hwnd: HWND) {
         c.panel_title = child(hwnd, hinstance, "STATIC", "Estatística", SS_CENTERIMAGE, 0);
         c.panel_list = list::create(hwnd, 0, &[("Métrica", false), ("Valor", true)], false);
         c.apps_list = list::create(hwnd, ID_APPS, &apps_view::COLUMNS, true);
+        let button = WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON as u32;
+        c.export = child(hwnd, hinstance, "BUTTON", "Exportar CSV…", button, ID_EXPORT);
+        c.options = child(hwnd, hinstance, "BUTTON", "Opções…", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_OPTIONS);
 
         let current = View::ALL.iter().position(|v| *v == VIEW.get()).unwrap_or(0);
         SendMessageW(c.views[current], BM_SETCHECK, BST_CHECKED as usize, 0);
@@ -440,18 +509,19 @@ unsafe fn child(parent: HWND, hinstance: HINSTANCE, class: &str, text: &str, sty
 }
 
 /// Fonte de mensagens do sistema (Segoe UI) ao DPI atual, aplicada a todos os controlos.
-fn apply_font() {
+/// Fonte de mensagens do sistema (Segoe UI) a este DPI. Quem a cria apaga-a.
+fn message_font(dpi: u32) -> HFONT {
     unsafe {
         let mut ncm: NONCLIENTMETRICSW = std::mem::zeroed();
         ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
-        SystemParametersInfoForDpi(
-            SPI_GETNONCLIENTMETRICS,
-            ncm.cbSize,
-            &mut ncm as *mut _ as *mut _,
-            0,
-            DPI.get(),
-        );
-        let font = CreateFontIndirectW(&ncm.lfMessageFont);
+        SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as *mut _, 0, dpi);
+        CreateFontIndirectW(&ncm.lfMessageFont)
+    }
+}
+
+fn apply_font() {
+    unsafe {
+        let font = message_font(DPI.get());
         for hwnd in CONTROLS.get().children() {
             SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
         }
@@ -505,7 +575,14 @@ fn layout() {
         let panel_x = w - margin - panel_w;
         let title_h = s(22);
         MoveWindow(c.panel_title, panel_x, top, panel_w, title_h, 1);
-        MoveWindow(c.panel_list, panel_x, top + title_h, panel_w, (content_h - title_h).max(0), 1);
+        // Lista do painel e, por baixo, "Exportar CSV…" e "Opções…" lado a lado.
+        let button_h = s(30);
+        let list_h = (content_h - title_h - button_h - gap).max(0);
+        MoveWindow(c.panel_list, panel_x, top + title_h, panel_w, list_h, 1);
+        let buttons_y = top + title_h + list_h + gap;
+        let half = (panel_w - gap) / 2;
+        MoveWindow(c.export, panel_x, buttons_y, half, button_h, 1);
+        MoveWindow(c.options, panel_x + half + gap, buttons_y, panel_w - half - gap, button_h, 1);
         let visual_w = (panel_x - 2 * margin).max(0);
         MoveWindow(c.canvas, margin, top, visual_w, content_h, 1);
         MoveWindow(c.apps_list, margin, top, visual_w, content_h, 1);
@@ -532,6 +609,16 @@ fn on_command(id: usize, code: u32) {
             PERIOD.set(sel as usize);
             refresh();
         }
+    } else if id == ID_EXPORT && code == BN_CLICKED {
+        // Só se lê dentro do empréstimo; o diálogo de guardar abre depois (ver export::prepare).
+        let prepared = DB.with_borrow(|db| {
+            let (label, days) = PERIODS[PERIOD.get()];
+            let start = db.as_ref().and_then(|db| db.period_start(days).ok());
+            export::prepare(VIEW.get(), label, db.as_ref(), start)
+        });
+        export::save(c.main, prepared);
+    } else if id == ID_OPTIONS && code == BN_CLICKED {
+        options::open(c.main);
     } else if id == ID_BUTTONS && code == CBN_SELCHANGE {
         let sel = unsafe { SendMessageW(c.buttons, CB_GETCURSEL, 0, 0) };
         if sel >= 0 {
