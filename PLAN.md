@@ -423,7 +423,7 @@ are given in English: the interface was in Portuguese until phase 10.
 - The whole project is now in English: interface, messages, code comments, test names and
   messages, README and this plan (`PLANO.md` → `PLAN.md`).
 - Numbers in English style: `42,318`, `6.2%`, `1.23 km`, compact `2.5k` / `1.2M`; dates
-  as month/day/year (`12/06/2026`); weekdays Monday–Sunday; ranks as `3rd of 54`.
+  stay as in Portugal, day/month/year (`06/12/2026`); weekdays Monday–Sunday; ranks as `3rd of 54`.
 - **CSV:** now standard CSV (`,` separator, decimal point), still UTF-8 with a BOM. The
   suggested name is in English too (`keystats-keyboard-30-days-2026-12-07.csv`).
 - **Version resource:** language 0409 (English, United States) instead of 0816.

@@ -165,7 +165,9 @@ fn app_group(db: &Db, d: &Data, a: &AppTotal) -> Group {
             row("Last day", format::day(a.last_day)),
             row(
                 "Busiest day",
-                best.map_or("—".into(), |(day, ms)| format!("{} ({})", format::day(day), format::duration(ms))),
+                best.map_or("—".into(), |(day, ms)| {
+                    format!("{:02}/{:02} ({})", day % 100, day / 100 % 100, format::duration(ms))
+                }),
             ),
         ],
     }

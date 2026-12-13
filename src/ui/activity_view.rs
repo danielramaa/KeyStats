@@ -100,8 +100,8 @@ pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     let when = |s: Session, format: &str| -> rusqlite::Result<(Session, String)> {
         Ok((s, db.local_time(s.start, format)?))
     };
-    // Only the date (month/day): with the time the value did not fit in the panel.
-    d.longest = longest(&sessions(&all)).map(|s| when(s, "%m/%d")).transpose()?;
+    // Only the date (day/month): with the time the value did not fit in the panel.
+    d.longest = longest(&sessions(&all)).map(|s| when(s, "%d/%m")).transpose()?;
 
     // Today: every period ends now, so today's minutes are already in the list.
     let today = db.period_start(Some(0))?;

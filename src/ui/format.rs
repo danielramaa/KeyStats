@@ -43,9 +43,9 @@ pub fn metres(m: f64) -> String {
     }
 }
 
-/// Day YYYYMMDD → "12/06/2026" (month/day/year).
+/// Day YYYYMMDD → "06/12/2026" (day/month/year, as in Portugal).
 pub fn day(d: u32) -> String {
-    format!("{:02}/{:02}/{}", d / 100 % 100, d % 100, d / 10_000)
+    format!("{:02}/{:02}/{}", d % 100, d / 100 % 100, d / 10_000)
 }
 
 /// Percentage with one decimal place: (1, 8) → "12.5%". Without a total returns "—".
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn days() {
-        assert_eq!(day(20261206), "12/06/2026");
+        assert_eq!(day(20261206), "06/12/2026");
     }
 
     #[test]
