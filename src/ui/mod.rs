@@ -55,7 +55,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::aggregator::Msg;
 use crate::db::Db;
-use crate::{icon, win};
+use crate::{icon, update, win};
 use list::{Group, row};
 
 const CLASS: &str = "KeyStatsMain";
@@ -224,7 +224,8 @@ pub fn open() {
         let width = scale(1240, dpi).min((work.right - work.left) * 9 / 10);
         let height = scale(720, dpi).min((work.bottom - work.top) * 9 / 10);
         let class = win::wide(CLASS);
-        let title = win::wide("KeyStats");
+        // "KeyStats 0.2.0": the version is always visible in the title bar.
+        let title = win::wide(&format!("KeyStats {}", update::CURRENT));
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
