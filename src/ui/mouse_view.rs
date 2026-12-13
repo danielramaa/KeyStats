@@ -1,9 +1,9 @@
-//! Vista Rato: heatmap dos cliques por cima dos contornos dos monitores e as linhas do
-//! painel (resumo, cliques por botão e por monitor).
+//! Mouse view: heatmap of the clicks over the outlines of the monitors and the panel
+//! rows (summary, clicks per button and per monitor).
 //!
-//! Os cliques estão gravados em células de 16 px. A grelha é suavizada (blur de caixa, duas
-//! passagens ≈ gaussiana) e desenhada com interpolação bilinear num bitmap com transparência,
-//! por isso o resultado é uma "mancha" contínua em vez de quadradinhos.
+//! The clicks are stored in 16 px cells. The grid is smoothed (box blur, two
+//! passes ≈ Gaussian) and drawn with bilinear interpolation on a bitmap with transparency,
+//! so the result is a continuous "blob" instead of little squares.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -23,28 +23,28 @@ use super::{format, heat, px};
 use crate::aggregator::CLICK_BIN_PX as BIN;
 use crate::db::{Db, MouseTotals, PeriodStart};
 
-/// (nome no combo, botões incluídos: 0 esquerdo, 1 direito, 2 meio, 3–4 laterais)
+/// (name in the combo, buttons included: 0 left, 1 right, 2 middle, 3–4 side)
 pub const FILTERS: [(&str, &[u8]); 5] = [
-    ("Todos", &[0, 1, 2, 3, 4]),
-    ("Esquerdo", &[0]),
-    ("Direito", &[1]),
-    ("Meio", &[2]),
-    ("Laterais", &[3, 4]),
+    ("All", &[0, 1, 2, 3, 4]),
+    ("Left", &[0]),
+    ("Right", &[1]),
+    ("Middle", &[2]),
+    ("Side", &[3, 4]),
 ];
 
-/// Raio do blur, em células de 16 px, e número de passagens.
+/// Blur radius, in 16 px cells, and number of passes.
 const BLUR_RADIUS: usize = 2;
 const BLUR_PASSES: usize = 2;
-/// Abaixo disto (em "cliques por célula", com um clique isolado = 1) fica transparente:
-/// corta a cauda do blur.
+/// Below this (in "clicks per cell", with an isolated click = 1) it is transparent:
+/// cuts off the tail of the blur.
 const MIN_DENSITY: f32 = 0.15;
-/// Intervalo de densidade em que o alfa vai de 0 até ao valor da escala.
+/// Density range over which alpha goes from 0 up to the scale value.
 const FADE_RANGE: f32 = 0.45;
 const MONITOR_BORDER: u32 = 0xc8c8c8;
 
-/// Grelha de células que cobre os monitores e todos os cliques do período.
+/// Grid of cells covering the monitors and all the clicks of the period.
 struct Grid {
-    /// Célula do canto superior esquerdo.
+    /// Top-left corner cell.
     x0: i32,
     y0: i32,
     w: usize,
@@ -77,7 +77,7 @@ impl Grid {
         }
         let (x0, y0, x1, y1) = bounds?;
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
-        // Proteção contra dados absurdos (ex.: coordenadas estragadas): ~ 32k × 32k px.
+        // Protection against absurd data (e.g. corrupted coordinates): ~ 32k × 32k px.
         if w == 0 || h == 0 || w * h > 4_000_000 {
             return None;
         }
@@ -90,15 +90,15 @@ impl Grid {
         for _ in 0..BLUR_PASSES {
             smooth = box_blur(&smooth, w, h, BLUR_RADIUS);
         }
-        // Com duas passagens, um clique isolado fica com 1/(2r+1)² no centro: normaliza para 1.
+        // With two passes, an isolated click ends up with 1/(2r+1)² at the centre: normalise to 1.
         let k = ((2 * BLUR_RADIUS + 1) * (2 * BLUR_RADIUS + 1)) as f32;
         smooth.iter_mut().for_each(|v| *v *= k);
         let max = smooth.iter().copied().fold(0.0, f32::max);
         Some(Grid { x0, y0, w, h, raw, smooth, max })
     }
 
-    /// Interpolação bilinear; `gx`/`gy` em células a partir do canto (o centro da célula i
-    /// está em i + 0,5).
+    /// Bilinear interpolation; `gx`/`gy` in cells from the corner (the centre of cell i
+    /// is at i + 0.5).
     fn sample(&self, gx: f32, gy: f32) -> f32 {
         let (u, v) = (gx - 0.5, gy - 0.5);
         let (i, j) = (u.floor() as isize, v.floor() as isize);
@@ -115,7 +115,7 @@ impl Grid {
         top * (1.0 - fy) + bottom * fy
     }
 
-    /// Cliques reais nas células à volta de (cx, cy), num quadrado de lado 2r+1.
+    /// Actual clicks in the cells around (cx, cy), in a square of side 2r+1.
     fn raw_around(&self, cx: i32, cy: i32, r: i32) -> i64 {
         let mut total = 0.0;
         for y in cy - r..=cy + r {
@@ -130,7 +130,7 @@ impl Grid {
     }
 }
 
-/// Blur de caixa separável (horizontal e depois vertical).
+/// Separable box blur (horizontal then vertical).
 fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let norm = 1.0 / (2 * r + 1) as f32;
     let mut tmp = vec![0.0f32; w * h];
@@ -157,20 +157,20 @@ struct Data {
     monitors: Vec<Monitor>,
     mm_per_px: f64,
     grid: Option<Grid>,
-    /// Cliques do filtro atual por monitor, os que caem fora deles e o total.
+    /// Clicks of the current filter per monitor, those falling outside them and the total.
     per_monitor: Vec<i64>,
     outside: i64,
     filtered_total: i64,
 }
 
-/// Onde o ecrã virtual ficou no último desenho.
+/// Where the virtual screen was in the last paint.
 #[derive(Clone, Copy)]
 struct Geometry {
     ox: f32,
     oy: f32,
-    /// Píxeis da área por píxel do ecrã.
+    /// Area pixels per screen pixel.
     scale: f32,
-    /// Canto do ecrã virtual que corresponde a (ox, oy).
+    /// Corner of the virtual screen that corresponds to (ox, oy).
     sx0: f32,
     sy0: f32,
     w: f32,
@@ -181,7 +181,7 @@ thread_local! {
     static DATA: RefCell<Data> = RefCell::new(Data::default());
     static FILTER: Cell<usize> = const { Cell::new(0) };
     static GEOMETRY: Cell<Option<Geometry>> = const { Cell::new(None) };
-    /// Posição do rato na área do visual, se estiver por cima do ecrã desenhado.
+    /// Mouse position in the visual area, if it is over the drawn screen.
     static HOVER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
 }
 
@@ -189,13 +189,13 @@ pub fn filter() -> usize {
     FILTER.get()
 }
 
-/// Muda o filtro de botões sem voltar a ler a base de dados.
+/// Changes the button filter without re-reading the database.
 pub fn set_filter(index: usize) {
     FILTER.set(index.min(FILTERS.len() - 1));
     DATA.with_borrow_mut(rebuild);
 }
 
-/// Lê os dados do período e devolve o painel.
+/// Reads the period's data and returns the panel.
 pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     let mut d = Data {
         rows: db.click_bins(start)?,
@@ -209,7 +209,7 @@ pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     Ok(panel())
 }
 
-/// Aplica o filtro de botões: células, contagens por monitor e a grelha suavizada.
+/// Applies the button filter: cells, per-monitor counts and the smoothed grid.
 fn rebuild(d: &mut Data) {
     let buttons = FILTERS[FILTER.get()].1;
     let mut cells: HashMap<(i32, i32), i64> = HashMap::new();
@@ -234,10 +234,10 @@ fn rebuild(d: &mut Data) {
 }
 
 fn monitor_name(index: usize, m: &Monitor) -> String {
-    format!("Monitor {}{}", index + 1, if m.primary { " (principal)" } else { "" })
+    format!("Monitor {}{}", index + 1, if m.primary { " (primary)" } else { "" })
 }
 
-/// Linhas do painel com os dados já lidos.
+/// Panel rows from the data already read.
 pub fn panel() -> Vec<Group> {
     DATA.with_borrow(|d| {
         let t = &d.totals;
@@ -245,18 +245,18 @@ pub fn panel() -> Vec<Group> {
         let with_pct = |n: i64, total: i64| format!("{} · {}", format::int(n), format::percent(n, total));
 
         let mut groups = vec![Group {
-            title: "Resumo".into(),
+            title: "Summary".into(),
             rows: vec![
-                row("Cliques", format::int(all_clicks)),
-                row("Distância do rato", format::metres(t.distance_px * d.mm_per_px / 1000.0)),
-                row("Scroll (cliques de roda)", format::int(t.scroll_ticks.round() as i64)),
+                row("Clicks", format::int(all_clicks)),
+                row("Mouse distance", format::metres(t.distance_px * d.mm_per_px / 1000.0)),
+                row("Scroll (wheel notches)", format::int(t.scroll_ticks.round() as i64)),
             ],
         }];
 
         let [left, right, middle, x1, x2] = t.clicks;
         groups.push(Group {
-            title: "Cliques por botão".into(),
-            rows: [("Esquerdo", left), ("Direito", right), ("Meio", middle), ("Laterais", x1 + x2)]
+            title: "Clicks per button".into(),
+            rows: [("Left", left), ("Right", right), ("Middle", middle), ("Side", x1 + x2)]
                 .iter()
                 .map(|&(name, n)| row(name, with_pct(n, all_clicks)))
                 .collect(),
@@ -270,15 +270,15 @@ pub fn panel() -> Vec<Group> {
             .map(|(i, (m, &n))| row(&monitor_name(i, m), with_pct(n, d.filtered_total)))
             .collect();
         if d.outside > 0 {
-            rows.push(row("Fora dos monitores atuais", with_pct(d.outside, d.filtered_total)));
+            rows.push(row("Outside the current monitors", with_pct(d.outside, d.filtered_total)));
         }
         let filter = FILTERS[FILTER.get()].0.to_lowercase();
-        groups.push(Group { title: format!("Por monitor ({filter})"), rows });
+        groups.push(Group { title: format!("Per monitor ({filter})"), rows });
         groups
     })
 }
 
-/// Atualiza a posição do rato. Devolve `true` se for preciso redesenhar.
+/// Updates the mouse position. Returns `true` if a repaint is needed.
 pub fn on_mouse_move(x: i32, y: i32) -> bool {
     let inside = GEOMETRY.get().is_some_and(|g| {
         let (fx, fy) = (x as f32 - g.ox, y as f32 - g.oy);
@@ -294,7 +294,7 @@ pub fn on_mouse_leave() -> bool {
     HOVER.replace(None).is_some()
 }
 
-/// Desenha os monitores, a mancha de cliques, a legenda e o tooltip em `hdc`.
+/// Paints the monitors, the click blob, the legend and the tooltip on `hdc`.
 pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
     let pad = px(16) as f32;
     let legend_h = px(52) as f32;
@@ -306,7 +306,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
         SetBkMode(hdc, TRANSPARENT as i32);
         let Some(g) = d.grid.as_ref().filter(|_| avail_w > 0.0 && avail_h > 0.0) else {
             GEOMETRY.set(None);
-            draw::legend(hdc, pad as i32, pad as i32, "Sem cliques", None, "Sem monitores nem cliques para mostrar");
+            draw::legend(hdc, pad as i32, pad as i32, "No clicks", None, "No monitors or clicks to show");
             return;
         };
 
@@ -329,7 +329,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
             bottom: (geo.oy + (r.bottom as f32 - geo.sy0) * scale).round() as i32,
         };
 
-        // Monitores: fundo neutro com contorno; a mancha vai por cima.
+        // Monitors: neutral background with an outline; the blob goes on top.
         for m in &d.monitors {
             let r = to_canvas(m.rect);
             draw::fill(hdc, &r, MONITOR_BORDER);
@@ -337,7 +337,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
         }
         heat_layer(hdc, g, geo, log);
 
-        // Nomes dos monitores por cima de tudo, no canto, com fundo para se lerem sobre a mancha.
+        // Monitor names on top of everything, in the corner, with a background so they are readable over the blob.
         for (i, m) in d.monitors.iter().enumerate() {
             let r = to_canvas(m.rect);
             let name = monitor_name(i, m);
@@ -349,32 +349,32 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
         }
 
         let scale_labels = (g.max > 0.0).then(|| LegendScale {
-            left: "menos".into(),
+            left: "fewer".into(),
             mid: String::new(),
-            right: "mais cliques".into(),
+            right: "more clicks".into(),
             log,
         });
         let legend_y = (geo.oy + geo.h) as i32 + px(14);
-        draw::legend(hdc, geo.ox as i32, legend_y, "Sem cliques", scale_labels, "Sem cliques neste período");
+        draw::legend(hdc, geo.ox as i32, legend_y, "No clicks", scale_labels, "No clicks in this period");
 
         if let Some((mx, my)) = HOVER.get() {
             let sx = geo.sx0 + (mx as f32 - geo.ox) / scale;
             let sy = geo.sy0 + (my as f32 - geo.oy) / scale;
             let (cx, cy) = ((sx as i32).div_euclid(BIN), (sy as i32).div_euclid(BIN));
-            // Zona de 3×3 células (48×48 px) à volta do rato.
+            // Area of 3×3 cells (48×48 px) around the mouse.
             let n = g.raw_around(cx, cy, 1);
             let text = match n {
-                0 => "Sem cliques nesta zona".to_string(),
-                1 => "1 clique nesta zona".to_string(),
-                n => format!("{} cliques nesta zona", format::int(n)),
+                0 => "No clicks in this area".to_string(),
+                1 => "1 click in this area".to_string(),
+                n => format!("{} clicks in this area", format::int(n)),
             };
             draw::tooltip(hdc, rc, mx, my, &text);
         }
     });
 }
 
-/// A mancha: cada píxel da área amostra a grelha suavizada e fica com a cor da escala e um
-/// alfa que cresce com a densidade.
+/// The blob: each pixel of the area samples the smoothed grid and gets the scale colour and an
+/// alpha that grows with density.
 unsafe fn heat_layer(hdc: HDC, g: &Grid, geo: Geometry, log: bool) {
     let (w, h) = (geo.w as i32, geo.h as i32);
     if g.max <= 0.0 || w <= 0 || h <= 0 {
@@ -385,7 +385,7 @@ unsafe fn heat_layer(hdc: HDC, g: &Grid, geo: Geometry, log: bool) {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: w,
-                biHeight: -h, // de cima para baixo
+                biHeight: -h, // top-down
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -424,11 +424,11 @@ unsafe fn heat_layer(hdc: HDC, g: &Grid, geo: Geometry, log: bool) {
     }
 }
 
-/// Cor da escala com alfa pré-multiplicado (o formato que o `AlphaBlend` espera), em BGRA.
+/// Scale colour with premultiplied alpha (the format `AlphaBlend` expects), in BGRA.
 fn premultiplied(v: f32, max: f32, log: bool) -> u32 {
     let t = heat::position_f(v, max, log);
-    // O alfa entra suavemente a partir de MIN_DENSITY: sem isto cada mancha tinha uma
-    // borda dura.
+    // Alpha fades in smoothly from MIN_DENSITY: without this each blob had a
+    // hard edge.
     let fade = ((v - MIN_DENSITY) / FADE_RANGE).clamp(0.0, 1.0);
     let fade = fade * fade * (3.0 - 2.0 * fade);
     let alpha = (0.3 + 0.7 * t) * fade;
@@ -450,12 +450,12 @@ mod tests {
     fn single_click_peaks_at_one() {
         let g = Grid::build(&cells(&[((5, 5), 1)]), &[]).unwrap();
         assert_eq!((g.x0, g.y0, g.w, g.h), (5, 5, 1, 1));
-        // Numa grelha de 1×1 o blur perde quase tudo para fora; com espaço à volta não.
+        // On a 1×1 grid the blur loses almost everything outside; with space around it, it does not.
         let monitor = Monitor { rect: RECT { left: 0, top: 0, right: 320, bottom: 320 }, primary: true };
         let g = Grid::build(&cells(&[((10, 10), 1)]), &[monitor]).unwrap();
         assert_eq!((g.w, g.h), (20, 20));
-        assert!((g.max - 1.0).abs() < 1e-5, "pico {}", g.max);
-        // O blur conserva o total quando nada sai da grelha.
+        assert!((g.max - 1.0).abs() < 1e-5, "peak {}", g.max);
+        // The blur preserves the total when nothing leaves the grid.
         let total: f32 = g.smooth.iter().sum::<f32>() / 25.0;
         assert!((total - 1.0).abs() < 1e-4);
     }
@@ -466,7 +466,7 @@ mod tests {
         let g = Grid::build(&cells(&[((4, 4), 10)]), &[monitor]).unwrap();
         let centre = g.sample(4.5, 4.5);
         assert!((centre - g.smooth[4 * g.w + 4]).abs() < 1e-5);
-        // A meio caminho entre duas células é a média das duas.
+        // Halfway between two cells is the average of both.
         let mid = g.sample(5.0, 4.5);
         assert!((mid - (g.smooth[4 * g.w + 4] + g.smooth[4 * g.w + 5]) / 2.0).abs() < 1e-5);
         assert_eq!(g.sample(-3.0, -3.0), 0.0);
@@ -486,12 +486,12 @@ mod tests {
     fn premultiplied_alpha() {
         let p = premultiplied(10.0, 10.0, false);
         assert_eq!(p >> 24, 255);
-        // Logo acima do limite o alfa é quase zero (borda suave), não um salto.
+        // Just above the threshold alpha is almost zero (soft edge), not a jump.
         assert!(premultiplied(MIN_DENSITY + 0.01, 10.0, false) >> 24 <= 2);
         let faint = premultiplied(0.4, 10.0, false);
         let a = faint >> 24;
         assert!(a > 0);
-        // Cada canal pré-multiplicado nunca passa do alfa.
+        // Each premultiplied channel never exceeds alpha.
         for shift in [0, 8, 16] {
             assert!((faint >> shift) & 0xFF <= a);
         }

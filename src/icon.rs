@@ -1,5 +1,5 @@
-//! Ícone da bandeja desenhado em código: um teclado estilizado, azul a recolher e cinzento
-//! em pausa. O ícone definitivo (.ico) fica para a fase 9.
+//! Tray icon drawn in code: a stylised keyboard, blue while collecting and grey
+//! while paused. The same drawing produces the executable's icon (`res/app.ico`).
 
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -10,7 +10,7 @@ const BODY_ACTIVE: u32 = 0xFF2F_6FDE;
 const BODY_PAUSED: u32 = 0xFF80_8080;
 const KEY: u32 = 0xFFFF_FFFF;
 
-/// Cria o ícone ao tamanho dos ícones pequenos do sistema (depende do DPI).
+/// Creates the icon at the system's small icon size (depends on the DPI).
 pub fn make(paused: bool) -> HICON {
     make_sized(unsafe { GetSystemMetrics(SM_CXSMICON) }, paused)
 }
@@ -18,7 +18,7 @@ pub fn make(paused: bool) -> HICON {
 pub fn make_sized(size: i32, paused: bool) -> HICON {
     let size = size.clamp(16, 256) as usize;
     let px = pixels(size, paused);
-    // Máscara monocromática vazia: a transparência vem do canal alfa. Linhas alinhadas a 16 bits.
+    // Empty monochrome mask: transparency comes from the alpha channel. Rows aligned to 16 bits.
     let mask = vec![0u8; size.div_ceil(16) * 2 * size];
     unsafe {
         let color = CreateBitmap(size as i32, size as i32, 1, 32, px.as_ptr().cast());
@@ -31,10 +31,10 @@ pub fn make_sized(size: i32, paused: bool) -> HICON {
     }
 }
 
-/// Píxeis ARGB, linha a linha a partir do topo.
+/// ARGB pixels, row by row from the top.
 ///
-/// O desenho é feito numa grelha de píxeis inteiros calculada para cada tamanho, para as
-/// teclas não se colarem nos tamanhos pequenos (16 e 20 px).
+/// The drawing is done on a grid of whole pixels computed for each size, so the
+/// keys do not merge together at the small sizes (16 and 20 px).
 pub fn pixels(size: usize, paused: bool) -> Vec<u32> {
     let body = if paused { BODY_PAUSED } else { BODY_ACTIVE };
     let key_w = (size / 8).max(1);
@@ -42,7 +42,7 @@ pub fn pixels(size: usize, paused: bool) -> Vec<u32> {
     let row_h = ((size + 4) / 12).max(1);
     let pad = (size / 8).max(2);
 
-    // Duas filas de 4 teclas e a barra de espaço, centradas.
+    // Two rows of 4 keys and the space bar, centred.
     let span = 4 * key_w + 3 * gap;
     let left = (size - span) / 2;
     let body_h = 3 * row_h + 2 * gap + 2 * pad;
@@ -66,7 +66,7 @@ pub fn pixels(size: usize, paused: bool) -> Vec<u32> {
     let space_x = left + key_w + gap;
     fill(space_x, y, size - 2 * space_x, row_h, KEY);
 
-    // Cantos arredondados: corta os píxeis junto a cada canto do corpo.
+    // Rounded corners: cuts the pixels next to each corner of the body.
     let r = (size / 10).max(1);
     let bottom = top + body_h - 1;
     for dy in 0..r {
@@ -79,14 +79,14 @@ pub fn pixels(size: usize, paused: bool) -> Vec<u32> {
     px
 }
 
-/// Ficheiro .ico com estes tamanhos, em BMP de 32 bits (com alfa). Só usado para gerar
-/// `res/app.ico` (ver o teste `write_app_icon`).
+/// .ico file with these sizes, as 32-bit BMP (with alpha). Only used to generate
+/// `res/app.ico` (see the `write_app_icon` test).
 #[cfg(test)]
 pub fn ico_bytes(sizes: &[usize]) -> Vec<u8> {
     let image = |size: usize| {
         let mask_row = size.div_ceil(32) * 4;
         let mut out = Vec::new();
-        // BITMAPINFOHEADER: a altura conta a imagem e a máscara, por isso é o dobro.
+        // BITMAPINFOHEADER: the height counts the image and the mask, so it is doubled.
         for v in [40u32, size as u32, size as u32 * 2] {
             out.extend(v.to_le_bytes());
         }
@@ -95,14 +95,14 @@ pub fn ico_bytes(sizes: &[usize]) -> Vec<u8> {
         for v in [0u32, (size * size * 4 + mask_row * size) as u32, 0, 0, 0, 0] {
             out.extend(v.to_le_bytes());
         }
-        // Píxeis de baixo para cima; 0xAARRGGBB em little endian já é BGRA.
+        // Pixels from bottom to top; 0xAARRGGBB in little endian is already BGRA.
         let px = pixels(size, false);
         for row in px.chunks(size).rev() {
             for p in row {
                 out.extend(p.to_le_bytes());
             }
         }
-        // Máscara AND: 1 onde é transparente (para leitores antigos que ignoram o alfa).
+        // AND mask: 1 where transparent (for old readers that ignore alpha).
         for row in px.chunks(size).rev() {
             let mut bits = vec![0u8; mask_row];
             for (x, p) in row.iter().enumerate() {
@@ -122,7 +122,7 @@ pub fn ico_bytes(sizes: &[usize]) -> Vec<u8> {
     }
     let mut offset = 6 + 16 * sizes.len();
     for (&size, data) in sizes.iter().zip(&images) {
-        // 256 escreve-se como 0.
+        // 256 is written as 0.
         let dim = if size >= 256 { 0 } else { size as u8 };
         out.extend([dim, dim, 0, 0]);
         out.extend(1u16.to_le_bytes());
@@ -147,7 +147,7 @@ mod tests {
     fn ico_structure() {
         let ico = ico_bytes(&[16, 256]);
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 2, 0]);
-        // 1.ª entrada: 16×16; 2.ª: 256 escrito como 0.
+        // 1st entry: 16×16; 2nd: 256 written as 0.
         assert_eq!(&ico[6..8], &[16, 16]);
         assert_eq!(&ico[22..24], &[0, 0]);
         let size16 = u32::from_le_bytes(ico[14..18].try_into().unwrap()) as usize;
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(ico.len(), offset2 + 40 + 256 * 256 * 4 + 32 * 256);
     }
 
-    /// Regenera `res/app.ico` (o ícone do .exe): `cargo test write_app_icon -- --ignored`
+    /// Regenerates `res/app.ico` (the .exe's icon): `cargo test write_app_icon -- --ignored`
     #[test]
     #[ignore]
     fn write_app_icon() {
@@ -170,17 +170,17 @@ mod tests {
         for size in [16, 20, 24, 32] {
             let px = pixels(size, false);
             let at = |x: usize, y: usize| px[y * size + x];
-            // Cantos transparentes, teclas brancas e corpo azul.
+            // Transparent corners, white keys and blue body.
             assert_eq!(at(0, 0), 0);
             assert_eq!(at(size - 1, size - 1), 0);
-            assert!(px.contains(&KEY), "{size}px sem teclas");
+            assert!(px.contains(&KEY), "{size}px without keys");
             assert!(px.contains(&BODY_ACTIVE));
             assert!(!pixels(size, true).contains(&BODY_ACTIVE));
         }
     }
 
-    /// Escreve os píxeis em ficheiros .raw para inspeção visual:
-    /// `KEYSTATS_ICON_DUMP=<pasta> cargo test dump_icons -- --ignored`
+    /// Writes the pixels to .raw files for visual inspection:
+    /// `KEYSTATS_ICON_DUMP=<folder> cargo test dump_icons -- --ignored`
     #[test]
     #[ignore]
     fn dump_icons() {

@@ -1,5 +1,5 @@
-//! Vista Aplicações: lista ordenável das aplicações em foco no período (tempo ativo, teclas,
-//! cliques) e o painel com os detalhes da aplicação selecionada.
+//! Applications view: sortable list of the applications focused in the period (active time, keys,
+//! clicks) and the panel with the details of the selected application.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -11,16 +11,16 @@ use super::list::{self, Group, row};
 use crate::db::{AppTotal, Db, PeriodStart};
 use crate::foreground::NO_APP;
 
-/// (título, alinhada à direita)
+/// (title, right-aligned)
 pub const COLUMNS: [(&str, bool); 5] =
-    [("Aplicação", false), ("Tempo ativo", true), ("% do tempo", true), ("Teclas", true), ("Cliques", true)];
-/// Largura relativa de cada coluna.
+    [("Application", false), ("Active time", true), ("% of time", true), ("Keys", true), ("Clicks", true)];
+/// Relative width of each column.
 pub const WEIGHTS: [f32; 5] = [0.40, 0.18, 0.14, 0.14, 0.14];
 
 #[derive(Default)]
 struct Data {
     start: Option<PeriodStart>,
-    /// Pela ordem em que estão na lista.
+    /// In the order they appear in the list.
     apps: Vec<AppTotal>,
     total_ms: i64,
     excluded: Vec<String>,
@@ -28,21 +28,21 @@ struct Data {
 
 thread_local! {
     static DATA: RefCell<Data> = RefCell::new(Data::default());
-    /// Coluna e sentido (descendente?). Por omissão: tempo ativo, do maior para o menor.
+    /// Column and direction (descending?). Default: active time, from largest to smallest.
     static SORT: Cell<(usize, bool)> = const { Cell::new((1, true)) };
-    /// Aplicação selecionada, pelo nome: sobrevive a mudar de período ou de ordem.
+    /// Selected application, by name: survives changing the period or the order.
     static SELECTED: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// Enquanto a lista é preenchida, as notificações de seleção são ignoradas.
+    /// While the list is being filled, selection notifications are ignored.
     static FILLING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Nome a mostrar: "(nenhuma)" é quando nenhuma janela tinha o foco (ambiente de trabalho,
-/// ecrã de bloqueio).
+/// Name to show: "(none)" is when no window had the focus (desktop,
+/// lock screen).
 fn display_name(exe: &str) -> &str {
-    if exe == NO_APP { "(sem janela em foco)" } else { exe }
+    if exe == NO_APP { "(no focused window)" } else { exe }
 }
 
-/// Lê os dados do período, preenche a lista e devolve o painel.
+/// Reads the period's data, fills the list and returns the panel.
 pub fn reload(db: &Db, start: PeriodStart, list: HWND) -> rusqlite::Result<Vec<Group>> {
     let mut apps = db.app_totals(start)?;
     let (column, descending) = SORT.get();
@@ -57,13 +57,13 @@ fn sort(apps: &mut [AppTotal], column: usize, descending: bool) {
     apps.sort_by(|a, b| {
         let order = match column {
             0 => display_name(&a.exe).to_lowercase().cmp(&display_name(&b.exe).to_lowercase()),
-            // "% do tempo" ordena como o tempo ativo.
+            // "% of time" sorts like active time.
             1 | 2 => a.active_ms.cmp(&b.active_ms),
             3 => a.keys.cmp(&b.keys),
             _ => a.clicks.cmp(&b.clicks),
         };
         let order = if descending { order.reverse() } else { order };
-        // Empates sempre pela mesma ordem, para a lista não "saltar".
+        // Ties always in the same order, so the list does not "jump".
         if order == Ordering::Equal { a.exe.cmp(&b.exe) } else { order }
     });
 }
@@ -93,8 +93,8 @@ fn fill(list: HWND) {
     FILLING.set(false);
 }
 
-/// Clique num cabeçalho: a mesma coluna inverte o sentido; uma nova começa do maior para o
-/// menor (o nome começa de A a Z).
+/// Click on a header: the same column reverses the direction; a new one starts from largest to
+/// smallest (the name starts from A to Z).
 pub fn on_column_click(list: HWND, column: usize) {
     let (current, descending) = SORT.get();
     let sort_by = if column == current { (column, !descending) } else { (column, column != 0) };
@@ -103,7 +103,7 @@ pub fn on_column_click(list: HWND, column: usize) {
     fill(list);
 }
 
-/// A seleção da lista mudou. Devolve `true` se o painel tem de ser atualizado.
+/// The list selection changed. Returns `true` if the panel needs updating.
 pub fn on_selection_changed(list: HWND) -> bool {
     if FILLING.get() {
         return false;
@@ -114,7 +114,7 @@ pub fn on_selection_changed(list: HWND) -> bool {
     changed
 }
 
-/// Linhas do painel com os dados já lidos.
+/// Panel rows from the data already read.
 pub fn panel(db: &Db) -> Vec<Group> {
     DATA.with_borrow(|d| {
         let mut groups = Vec::new();
@@ -125,17 +125,17 @@ pub fn panel(db: &Db) -> Vec<Group> {
 
         let top = d.apps.iter().max_by_key(|a| a.active_ms);
         groups.push(Group {
-            title: "Resumo".into(),
+            title: "Summary".into(),
             rows: vec![
-                row("Aplicações usadas", format::int(d.apps.len() as i64)),
-                row("Tempo ativo total", format::duration(d.total_ms)),
-                row("Mais usada", top.map_or("—".into(), |a| display_name(&a.exe).to_string())),
+                row("Applications used", format::int(d.apps.len() as i64)),
+                row("Total active time", format::duration(d.total_ms)),
+                row("Most used", top.map_or("—".into(), |a| display_name(&a.exe).to_string())),
             ],
         });
         if groups.len() == 1 && !d.apps.is_empty() {
             groups.push(Group {
-                title: "Detalhes".into(),
-                rows: vec![row("Clica numa aplicação", String::new())],
+                title: "Details".into(),
+                rows: vec![row("Click an application", String::new())],
             });
         }
         groups
@@ -145,26 +145,26 @@ pub fn panel(db: &Db) -> Vec<Group> {
 fn app_group(db: &Db, d: &Data, a: &AppTotal) -> Group {
     let minutes = a.active_ms as f64 / 60_000.0;
     let per_minute = |n: i64| {
-        if minutes >= 1.0 { format!("{:.1}", n as f64 / minutes).replace('.', ",") } else { "—".into() }
+        if minutes >= 1.0 { format!("{:.1}", n as f64 / minutes) } else { "—".into() }
     };
     let best = d.start.and_then(|s| db.app_best_day(&a.exe, s).ok().flatten());
-    // Nas apps da lista de exclusão as teclas não são contadas: 0 não quer dizer "não escreveste".
+    // In apps on the exclusion list keys are not counted: 0 does not mean "you did not type".
     let excluded = d.excluded.contains(&a.exe);
 
     Group {
         title: display_name(&a.exe).to_string(),
         rows: vec![
-            row("Tempo ativo", format::duration(a.active_ms)),
-            row("Do tempo total", format::percent(a.active_ms, d.total_ms)),
-            row("Teclas", if excluded { "não contadas".into() } else { format::int(a.keys) }),
-            row("Cliques", format::int(a.clicks)),
-            row("Teclas por minuto", if excluded { "—".into() } else { per_minute(a.keys) }),
-            row("Cliques por minuto", per_minute(a.clicks)),
-            row("Dias em que foi usada", format::int(a.days)),
-            row("Média por dia usada", format::duration(a.active_ms / a.days.max(1))),
-            row("Último dia", format::day(a.last_day)),
+            row("Active time", format::duration(a.active_ms)),
+            row("Of total time", format::percent(a.active_ms, d.total_ms)),
+            row("Keys", if excluded { "not counted".into() } else { format::int(a.keys) }),
+            row("Clicks", format::int(a.clicks)),
+            row("Keys per minute", if excluded { "—".into() } else { per_minute(a.keys) }),
+            row("Clicks per minute", per_minute(a.clicks)),
+            row("Days used", format::int(a.days)),
+            row("Average per day used", format::duration(a.active_ms / a.days.max(1))),
+            row("Last day", format::day(a.last_day)),
             row(
-                "Dia com mais uso",
+                "Busiest day",
                 best.map_or("—".into(), |(day, ms)| {
                     format!("{:02}/{:02} ({})", day % 100, day / 100 % 100, format::duration(ms))
                 }),
@@ -189,7 +189,7 @@ mod tests {
     fn sorting() {
         let mut apps = vec![app("b.exe", 5, 1, 300), app("A.exe", 9, 3, 100), app("c.exe", 1, 9, 300)];
         sort(&mut apps, 1, true);
-        // Empate no tempo: desempata pelo nome.
+        // Tie on time: broken by name.
         assert_eq!(names(&apps), ["b.exe", "c.exe", "A.exe"]);
         sort(&mut apps, 0, false);
         assert_eq!(names(&apps), ["A.exe", "b.exe", "c.exe"]);
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn no_app_has_a_readable_name() {
-        assert_eq!(display_name(NO_APP), "(sem janela em foco)");
+        assert_eq!(display_name(NO_APP), "(no focused window)");
         assert_eq!(display_name("code.exe"), "code.exe");
     }
 }

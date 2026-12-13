@@ -1,4 +1,4 @@
-//! ListView em modo relatório (tabelas do painel Estatística e das vistas).
+//! ListView in report mode (tables of the Statistics panel and of the views).
 
 use std::ptr;
 
@@ -23,9 +23,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::win::wide;
 
-/// Cria a lista com estas colunas; `true` alinha a coluna à direita (a primeira fica sempre
-/// à esquerda, é uma limitação da ListView). Com `sortable`, os cabeçalhos são clicáveis e
-/// a janela recebe `LVN_COLUMNCLICK` com este `id`.
+/// Creates the list with these columns; `true` right-aligns the column (the first one is always
+/// left-aligned, a ListView limitation). With `sortable`, the headers are clickable and
+/// the window receives `LVN_COLUMNCLICK` with this `id`.
 pub fn create(parent: HWND, id: usize, columns: &[(&str, bool)], sortable: bool) -> HWND {
     unsafe {
         let mut style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS;
@@ -48,7 +48,7 @@ pub fn create(parent: HWND, id: usize, columns: &[(&str, bool)], sortable: bool)
         );
         let ex = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
         SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, ex);
-        // Aspeto do Explorador (seleção e linhas modernas).
+        // Explorer look (modern selection and rows).
         let explorer = wide("Explorer");
         SetWindowTheme(list, explorer.as_ptr(), ptr::null());
 
@@ -67,18 +67,18 @@ pub fn create(parent: HWND, id: usize, columns: &[(&str, bool)], sortable: bool)
     }
 }
 
-/// Um grupo de linhas com título (ex.: "Teclas mais usadas").
+/// A group of rows with a title (e.g. "Most used keys").
 pub struct Group {
     pub title: String,
     pub rows: Vec<Vec<String>>,
 }
 
-/// Linha de duas colunas.
+/// Two-column row.
 pub fn row(name: &str, value: String) -> Vec<String> {
     vec![name.to_string(), value]
 }
 
-/// Substitui todos os grupos e linhas.
+/// Replaces all groups and rows.
 pub fn set_groups(list: HWND, groups: &[Group]) {
     unsafe {
         SendMessageW(list, WM_SETREDRAW, 0, 0);
@@ -120,7 +120,7 @@ pub fn set_groups(list: HWND, groups: &[Group]) {
     }
 }
 
-/// Substitui as linhas de uma lista sem grupos.
+/// Replaces the rows of a list without groups.
 pub fn set_rows(list: HWND, rows: &[Vec<String>]) {
     unsafe {
         SendMessageW(list, WM_SETREDRAW, 0, 0);
@@ -144,7 +144,7 @@ pub fn set_rows(list: HWND, rows: &[Vec<String>]) {
     }
 }
 
-/// Seleciona a linha (e mostra-a); `None` limpa a seleção.
+/// Selects the row (and scrolls it into view); `None` clears the selection.
 pub fn select(list: HWND, index: Option<usize>) {
     let state = |item: usize, on: bool| {
         let lv = LVITEMW {
@@ -155,7 +155,7 @@ pub fn select(list: HWND, index: Option<usize>) {
         };
         unsafe { SendMessageW(list, LVM_SETITEMSTATE, item, &lv as *const _ as isize) };
     };
-    // -1 aplica a todas as linhas.
+    // -1 applies to all rows.
     state(usize::MAX, false);
     if let Some(i) = index {
         state(i, true);
@@ -163,13 +163,13 @@ pub fn select(list: HWND, index: Option<usize>) {
     }
 }
 
-/// Linha selecionada, se houver.
+/// Selected row, if any.
 pub fn selected(list: HWND) -> Option<usize> {
     let i = unsafe { SendMessageW(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) };
     (i >= 0).then_some(i as usize)
 }
 
-/// Seta de ordenação no cabeçalho da coluna `column` (e tira-a das outras).
+/// Sort arrow on the header of column `column` (and removes it from the others).
 pub fn set_sort_arrow(list: HWND, columns: usize, column: usize, descending: bool) {
     unsafe {
         let header = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
@@ -185,7 +185,7 @@ pub fn set_sort_arrow(list: HWND, columns: usize, column: usize, descending: boo
     }
 }
 
-/// Larguras das colunas como frações da largura útil (reserva a barra de scroll).
+/// Column widths as fractions of the usable width (reserves the scroll bar).
 pub fn fit_columns_weighted(list: HWND, weights: &[f32]) {
     let width = usable_width(list);
     let total: f32 = weights.iter().sum();
@@ -197,9 +197,9 @@ pub fn fit_columns_weighted(list: HWND, weights: &[f32]) {
     }
 }
 
-/// Largura para as colunas. Reserva sempre o espaço da barra de scroll vertical: ela só
-/// aparece depois de a lista ser desenhada, e sem isto a última coluna ficava cortada e
-/// aparecia uma barra horizontal.
+/// Width for the columns. Always reserves the space of the vertical scroll bar: it only
+/// appears after the list is drawn, and without this the last column was cut off and a
+/// horizontal bar appeared.
 fn usable_width(list: HWND) -> i32 {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
@@ -212,7 +212,7 @@ fn usable_width(list: HWND) -> i32 {
     }
 }
 
-/// Dá à primeira coluna esta fração da largura e o resto à segunda.
+/// Gives the first column this fraction of the width and the rest to the second.
 pub fn fit_columns(list: HWND, first_fraction: f32) {
     fit_columns_weighted(list, &[first_fraction, 1.0 - first_fraction]);
 }

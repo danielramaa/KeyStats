@@ -1,5 +1,5 @@
-//! Vista Atividade: grelha dia da semana × hora com os minutos ativos (qualquer input) e as
-//! linhas do painel (resumo do período e o dia de hoje).
+//! Activity view: weekday × hour grid with the active minutes (any input) and the
+//! panel rows (period summary and today).
 
 use std::cell::{Cell, RefCell};
 
@@ -16,12 +16,12 @@ use super::list::{Group, row};
 use super::{format, heat, px};
 use crate::db::{Db, PeriodStart};
 
-const DAYS_SHORT: [&str; 7] = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
-const DAYS_LONG: [&str; 7] = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
-/// Uma pausa maior do que isto (sem nenhum input) termina uma sessão.
+const DAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DAYS_LONG: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+/// A pause longer than this (with no input at all) ends a session.
 const SESSION_GAP_S: i64 = 5 * 60;
 
-/// Sessão de uso contínuo: primeiro e último minuto ativo (Unix time do início do minuto).
+/// Session of continuous use: first and last active minute (Unix time of the start of the minute).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Session {
     pub start: i64,
@@ -34,7 +34,7 @@ impl Session {
     }
 }
 
-/// Junta minutos ativos (ordenados) em sessões separadas por pausas > 5 min.
+/// Groups (sorted) active minutes into sessions separated by pauses > 5 min.
 pub fn sessions(minutes: &[i64]) -> Vec<Session> {
     let mut out: Vec<Session> = Vec::new();
     for &m in minutes {
@@ -52,7 +52,7 @@ fn longest(sessions: &[Session]) -> Option<Session> {
 
 #[derive(Default)]
 struct Data {
-    /// Minutos ativos por [dia da semana, segunda = 0][hora].
+    /// Active minutes per [weekday, Monday = 0][hour].
     grid: [[i64; 24]; 7],
     max: i64,
     active_ms: i64,
@@ -78,11 +78,11 @@ struct Geometry {
 thread_local! {
     static DATA: RefCell<Data> = RefCell::new(Data::default());
     static GEOMETRY: Cell<Option<Geometry>> = const { Cell::new(None) };
-    /// Célula debaixo do rato (dia, hora) e a posição do rato.
+    /// Cell under the mouse (day, hour) and the mouse position.
     static HOVER: Cell<Option<(usize, usize, i32, i32)>> = const { Cell::new(None) };
 }
 
-/// Lê os dados do período (e os de hoje) e devolve o painel.
+/// Reads the period's data (and today's) and returns the panel.
 pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     let mut d = Data::default();
     for (wd, h, n) in db.activity_grid(start)? {
@@ -100,10 +100,10 @@ pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     let when = |s: Session, format: &str| -> rusqlite::Result<(Session, String)> {
         Ok((s, db.local_time(s.start, format)?))
     };
-    // Só a data: com a hora o valor não cabia no painel.
+    // Only the date (day/month): with the time the value did not fit in the panel.
     d.longest = longest(&sessions(&all)).map(|s| when(s, "%d/%m")).transpose()?;
 
-    // Hoje: todos os períodos acabam agora, por isso os minutos de hoje já estão na lista.
+    // Today: every period ends now, so today's minutes are already in the list.
     let today = db.period_start(Some(0))?;
     let today_minutes: Vec<i64> = minutes.iter().filter(|&&(_, day)| day == today.day).map(|&(ts, _)| ts).collect();
     d.today_minutes = today_minutes.len() as i64;
@@ -121,7 +121,7 @@ pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     Ok(panel())
 }
 
-/// Linhas do painel com os dados já lidos.
+/// Panel rows from the data already read.
 pub fn panel() -> Vec<Group> {
     DATA.with_borrow(|d| {
         let minutes = |m: i64| format::duration(m * 60_000);
@@ -134,42 +134,42 @@ pub fn panel() -> Vec<Group> {
         let per_day = if d.days > 0 { d.active_ms / d.days as i64 } else { 0 };
 
         let period = Group {
-            title: "Resumo do período".into(),
+            title: "Period summary".into(),
             rows: vec![
-                row("Tempo ativo", format::duration(d.active_ms)),
-                row("Minutos com atividade", format::int(d.minutes)),
-                row("Dias com atividade", format::int(d.days as i64)),
-                row("Média por dia ativo", if d.days > 0 { format::duration(per_day) } else { "—".into() }),
-                row("Maior sessão", session(&d.longest)),
-                row("Dia mais ativo", busiest_day.map_or("—".into(), |wd| DAYS_LONG[wd].to_string())),
-                row("Hora mais ativa", busiest_hour.map_or("—".into(), |h| format!("{h:02}:00–{:02}:00", (h + 1) % 24))),
+                row("Active time", format::duration(d.active_ms)),
+                row("Minutes with activity", format::int(d.minutes)),
+                row("Days with activity", format::int(d.days as i64)),
+                row("Average per active day", if d.days > 0 { format::duration(per_day) } else { "—".into() }),
+                row("Longest session", session(&d.longest)),
+                row("Most active day", busiest_day.map_or("—".into(), |wd| DAYS_LONG[wd].to_string())),
+                row("Most active hour", busiest_hour.map_or("—".into(), |h| format!("{h:02}:00–{:02}:00", (h + 1) % 24))),
             ],
         };
 
         let pauses = (d.today_span_minutes - d.today_minutes).max(0);
         let today = Group {
-            title: "Hoje".into(),
+            title: "Today".into(),
             rows: vec![
-                row("Primeira atividade", d.today_first.clone().unwrap_or_else(|| "—".into())),
-                row("Última atividade", d.today_last.clone().unwrap_or_else(|| "—".into())),
-                row("Tempo ativo", format::duration(d.today_active_ms)),
-                row("Sessões", format::int(d.today_sessions as i64)),
-                row("Maior sessão", session(&d.today_longest)),
-                row("Minutos sem input (AFK)", if d.today_minutes > 0 { minutes(pauses) } else { "—".into() }),
+                row("First activity", d.today_first.clone().unwrap_or_else(|| "—".into())),
+                row("Last activity", d.today_last.clone().unwrap_or_else(|| "—".into())),
+                row("Active time", format::duration(d.today_active_ms)),
+                row("Sessions", format::int(d.today_sessions as i64)),
+                row("Longest session", session(&d.today_longest)),
+                row("Minutes without input (AFK)", if d.today_minutes > 0 { minutes(pauses) } else { "—".into() }),
             ],
         };
         vec![today, period]
     })
 }
 
-/// Índice com o maior valor (só se for > 0).
+/// Index with the largest value (only if > 0).
 fn busiest(values: impl Iterator<Item = i64>) -> (Option<usize>, i64) {
     values
         .enumerate()
         .fold((None, 0), |(best, max), (i, v)| if v > max { (Some(i), v) } else { (best, max) })
 }
 
-/// Atualiza a célula debaixo do rato. Devolve `true` se for preciso redesenhar.
+/// Updates the cell under the mouse. Returns `true` if a repaint is needed.
 pub fn on_mouse_move(x: i32, y: i32) -> bool {
     let hover = GEOMETRY.get().and_then(|g| {
         let (col, row) = ((x - g.x0).div_euclid(g.cell), (y - g.y0).div_euclid(g.cell));
@@ -182,14 +182,14 @@ pub fn on_mouse_leave() -> bool {
     HOVER.replace(None).is_some()
 }
 
-/// Dia da semana (segunda = 0) e hora locais de agora.
+/// Local weekday (Monday = 0) and hour right now.
 fn now_cell() -> (usize, usize) {
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut st) };
     ((st.wDayOfWeek as usize + 6) % 7, st.wHour as usize)
 }
 
-/// Desenha a grelha, a legenda e o tooltip em `hdc`.
+/// Paints the grid, the legend and the tooltip on `hdc`.
 pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT) {
     let pad = px(16);
     let label_w = px(44);
@@ -214,7 +214,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT) {
         SetBkMode(hdc, TRANSPARENT as i32);
         SetTextColor(hdc, heat::rgb(heat::TEXT_SECONDARY));
 
-        // Horas por cima (de 3 em 3) e dias à esquerda.
+        // Hours on top (every 3) and days on the left.
         for h in (0..24).step_by(3) {
             let x = x0 + h as i32 * cell;
             let label = RECT { left: x - cell, top: y0 - header_h, right: x + cell, bottom: y0 - px(4) };
@@ -226,7 +226,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT) {
             draw::text(hdc, name, &label, DT_RIGHT);
         }
 
-        // Células: 2 px de espaço entre elas e cantos ligeiramente arredondados.
+        // Cells: 2 px gap between them and slightly rounded corners.
         let gap = px(2);
         let radius = px(4);
         let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -240,7 +240,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT) {
             }
         }
 
-        // Contorno na hora atual (para orientação) e na célula debaixo do rato.
+        // Outline on the current hour (for orientation) and on the cell under the mouse.
         SelectObject(hdc, GetStockObject(NULL_BRUSH));
         let (now_wd, now_h) = now_cell();
         let hover = HOVER.get().map(|(wd, h, _, _)| (wd, h));
@@ -264,11 +264,11 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT) {
             right: format::duration(d.max * 60_000),
             log: false,
         });
-        draw::legend(hdc, x0, y0 + grid_h + px(14), "Sem atividade", scale, "Sem atividade neste período");
+        draw::legend(hdc, x0, y0 + grid_h + px(14), "No activity", scale, "No activity in this period");
 
         if let Some((wd, h, mx, my)) = HOVER.get() {
             let n = d.grid[wd][h];
-            let active = if n > 0 { format!("{} ativos", format::duration(n * 60_000)) } else { "sem atividade".into() };
+            let active = if n > 0 { format!("{} active", format::duration(n * 60_000)) } else { "no activity".into() };
             let text = format!("{}, {h:02}:00–{:02}:00 · {active}", DAYS_LONG[wd], (h + 1) % 24);
             draw::tooltip(hdc, rc, mx, my, &text);
         }
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn sessions_split_on_long_pauses() {
         let m = |minute: i64| minute * 60;
-        // 0–2 seguidos, pausa de 4 min (continua), pausa de 10 min (nova sessão).
+        // 0–2 in a row, 4 min pause (continues), 10 min pause (new session).
         let s = sessions(&[m(0), m(1), m(2), m(6), m(16), m(17)]);
         assert_eq!(s, vec![Session { start: m(0), end: m(6) }, Session { start: m(16), end: m(17) }]);
         assert_eq!(s[0].minutes(), 7);

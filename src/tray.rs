@@ -1,5 +1,5 @@
-//! Ícone na bandeja e a janela invisível que recebe as mensagens do sistema: cliques no
-//! ícone, reinício do Explorer (`TaskbarCreated`) e fim de sessão (flush antes de desligar).
+//! Tray icon and the invisible window that receives the system messages: clicks on the
+//! icon, Explorer restarts (`TaskbarCreated`) and session end (flush before shutting down).
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -28,7 +28,7 @@ use crate::{Workers, autostart, hooks, icon, ui, win};
 const CLASS: &str = "KeyStatsTray";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_QUIT_REQUEST: u32 = WM_APP + 2;
-/// Abrir a janela principal (enviado também por uma segunda instância do `.exe`).
+/// Open the main window (also sent by a second instance of the `.exe`).
 const WM_OPEN_REQUEST: u32 = WM_APP + 3;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const TRAY_ID: u32 = 1;
@@ -44,12 +44,12 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static WORKERS: Mutex<Option<Workers>> = Mutex::new(None);
 
 thread_local! {
-    /// (a recolher, em pausa). Criados uma vez, na thread da UI.
+    /// (collecting, paused). Created once, on the UI thread.
     static ICONS: Cell<(HICON, HICON)> = const { Cell::new((ptr::null_mut(), ptr::null_mut())) };
 }
 
-/// Cria o ícone e corre o loop de mensagens até "Sair". Fecha as threads de recolha
-/// (com o último flush) antes de devolver.
+/// Creates the icon and runs the message loop until "Quit". Shuts down the collection threads
+/// (with the final flush) before returning.
 pub fn run(workers: Workers, ui_context: ui::Context) -> Result<(), String> {
     *WORKERS.lock().unwrap() = Some(workers);
     ui::init(ui_context);
@@ -58,7 +58,7 @@ pub fn run(workers: Workers, ui_context: ui::Context) -> Result<(), String> {
     result
 }
 
-/// Pede à UI para sair, de qualquer thread (ex.: Ctrl+C na consola de debug).
+/// Asks the UI to quit, from any thread (e.g. Ctrl+C in the debug console).
 pub fn request_quit() {
     let hwnd = WINDOW.load(Ordering::SeqCst);
     if !hwnd.is_null() {
@@ -66,8 +66,8 @@ pub fn request_quit() {
     }
 }
 
-/// Pede à instância que já está a correr para abrir a janela. Devolve `false` se não a
-/// encontrar.
+/// Asks the instance that is already running to open its window. Returns `false` if it
+/// cannot be found.
 pub fn open_in_running_instance() -> bool {
     let class = win::wide(CLASS);
     unsafe {
@@ -87,10 +87,10 @@ unsafe fn create_and_loop() -> Result<(), String> {
             ..mem::zeroed()
         };
         if RegisterClassW(&wc) == 0 {
-            return Err(format!("RegisterClassW falhou: {}", GetLastError()));
+            return Err(format!("RegisterClassW failed: {}", GetLastError()));
         }
-        // Janela de topo que nunca é mostrada. Não pode ser "message-only": essas não
-        // recebem WM_QUERYENDSESSION nem TaskbarCreated.
+        // Top-level window that is never shown. It cannot be "message-only": those do not
+        // receive WM_QUERYENDSESSION or TaskbarCreated.
         let title = win::wide("KeyStats");
         let hwnd = CreateWindowExW(
             0,
@@ -107,7 +107,7 @@ unsafe fn create_and_loop() -> Result<(), String> {
             ptr::null(),
         );
         if hwnd.is_null() {
-            return Err(format!("CreateWindowExW falhou: {}", GetLastError()));
+            return Err(format!("CreateWindowExW failed: {}", GetLastError()));
         }
         WINDOW.store(hwnd, Ordering::SeqCst);
         let taskbar_created = win::wide("TaskbarCreated");
@@ -117,7 +117,7 @@ unsafe fn create_and_loop() -> Result<(), String> {
 
         let mut msg: MSG = mem::zeroed();
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-            // Tab, setas, Enter e Esc entre os controlos das janelas (opções primeiro).
+            // Tab, arrows, Enter and Esc between the windows' controls (options first).
             let handled = [ui::options_window(), ui::main_window()]
                 .into_iter()
                 .any(|w| !w.is_null() && IsDialogMessageW(w, &msg) != 0);
@@ -139,7 +139,7 @@ unsafe fn create_and_loop() -> Result<(), String> {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_TRAY => {
-            // Com NOTIFYICON_VERSION_4, o evento vem na palavra baixa de lParam.
+            // With NOTIFYICON_VERSION_4, the event comes in the low word of lParam.
             match (lparam & 0xFFFF) as u32 {
                 WM_CONTEXTMENU => show_menu(hwnd),
                 NIN_SELECT | NIN_KEYSELECT => ui::open(),
@@ -155,11 +155,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             quit(hwnd);
             0
         }
-        // Deixa o Windows terminar a sessão; o flush é feito em WM_ENDSESSION.
+        // Let Windows end the session; the flush happens in WM_ENDSESSION.
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wparam != 0 {
-                // Depois de devolvermos, o processo pode ser terminado a qualquer momento.
+                // Once we return, the process can be terminated at any moment.
                 shutdown_workers();
             }
             0
@@ -170,7 +170,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             unsafe { PostQuitMessage(0) };
             0
         }
-        // O Explorer reiniciou (ou arrancou depois de nós): o ícone tem de ser adicionado outra vez.
+        // Explorer restarted (or started after us): the icon has to be added again.
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
             add_icon(hwnd);
             0
@@ -186,16 +186,16 @@ fn show_menu(hwnd: HWND) {
 
     let cmd = unsafe {
         let menu = CreatePopupMenu();
-        append(menu, MF_STRING | MF_DEFAULT, ID_OPEN, "Abrir");
-        append(menu, MF_STRING | checked(paused), ID_PAUSE, "Pausar recolha");
-        append(menu, MF_STRING | checked(autostart_on), ID_AUTOSTART, "Arrancar com o Windows");
-        append(menu, MF_STRING, ID_OPTIONS, "Opções…");
+        append(menu, MF_STRING | MF_DEFAULT, ID_OPEN, "Open");
+        append(menu, MF_STRING | checked(paused), ID_PAUSE, "Pause collection");
+        append(menu, MF_STRING | checked(autostart_on), ID_AUTOSTART, "Start with Windows");
+        append(menu, MF_STRING, ID_OPTIONS, "Options…");
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        append(menu, MF_STRING, ID_QUIT, "Sair");
+        append(menu, MF_STRING, ID_QUIT, "Quit");
 
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
-        // Sem isto o menu não fecha ao clicar fora dele.
+        // Without this the menu does not close when clicking outside it.
         SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
@@ -224,8 +224,8 @@ fn show_menu(hwnd: HWND) {
     }
 }
 
-/// Sai (destrói a janela da bandeja e com ela a principal), a não ser que haja um diálogo
-/// aberto: nesse caso a UI volta a pedir a saída quando ele fechar.
+/// Quits (destroys the tray window and with it the main one), unless a dialog is open:
+/// in that case the UI asks to quit again when it closes.
 fn quit(hwnd: HWND) {
     if ui::can_quit_now() {
         unsafe { DestroyWindow(hwnd) };
@@ -239,14 +239,14 @@ unsafe fn append(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str) {
 
 fn set_autostart(enable: bool) {
     if let Err(e) = autostart::set(enable) {
-        win::message_box(&format!("Não foi possível alterar o arranque automático: {e}"), true);
+        win::message_box(&format!("Could not change the start with Windows setting: {e}"), true);
     }
 }
 
 fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let paused = hooks::is_paused();
     let (active_icon, paused_icon) = ICONS.get();
-    let tip = if paused { "KeyStats — em pausa" } else { "KeyStats — a recolher" };
+    let tip = if paused { "KeyStats — paused" } else { "KeyStats — collecting" };
 
     let mut nid: NOTIFYICONDATAW = unsafe { mem::zeroed() };
     nid.cbSize = mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -265,7 +265,7 @@ fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
 fn add_icon(hwnd: HWND) {
     let nid = notify_data(hwnd);
     unsafe {
-        // Falha se o Explorer ainda não arrancou; nesse caso chega TaskbarCreated mais tarde.
+        // Fails if Explorer has not started yet; in that case TaskbarCreated arrives later.
         if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
             Shell_NotifyIconW(NIM_SETVERSION, &nid);
         }
@@ -282,7 +282,7 @@ fn remove_icon(hwnd: HWND) {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
 }
 
-/// Para a recolha e faz o último flush. Só faz alguma coisa da primeira vez.
+/// Stops collection and does the final flush. Only does anything the first time.
 fn shutdown_workers() {
     let workers = WORKERS.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(workers) = workers {

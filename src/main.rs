@@ -1,10 +1,10 @@
-//! KeyStats: estatísticas agregadas de teclado e rato.
+//! KeyStats: aggregated keyboard and mouse statistics.
 //!
-//! Corre na bandeja: recolha + gravação em SQLite. Opções:
-//! - `--debug`: imprime um resumo a cada 5 s; Ctrl+C termina (com um último flush).
-//! - `--count-injected`: conta também input gerado por software (AutoHotkey, SendInput, ...).
-//! - `--db <caminho>`: usa outra base de dados em vez de `%LOCALAPPDATA%\KeyStats\stats.db`.
-//!   Neste modo a verificação de instância única é ignorada (útil para testes).
+//! Runs in the tray: collection + storage in SQLite. Options:
+//! - `--debug`: prints a summary every 5 s; Ctrl+C quits (with a final flush).
+//! - `--count-injected`: also counts software-generated input (AutoHotkey, SendInput, ...).
+//! - `--db <path>`: uses another database instead of `%LOCALAPPDATA%\KeyStats\stats.db`.
+//!   In this mode the single-instance check is skipped (useful for testing).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -33,7 +33,7 @@ use windows_sys::core::BOOL;
 use aggregator::Msg;
 use db::Db;
 
-/// Fica a true depois do último flush; o handler da consola espera por isto.
+/// Set to true after the final flush; the console handler waits for it.
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
 struct Args {
@@ -61,16 +61,16 @@ impl Args {
                         args.db_path = path.into();
                         args.custom_db = true;
                     }
-                    None => eprintln!("--db precisa de um caminho"),
+                    None => eprintln!("--db needs a path"),
                 },
-                other => eprintln!("argumento desconhecido: {other}"),
+                other => eprintln!("unknown argument: {other}"),
             }
         }
         args
     }
 }
 
-/// As threads de recolha. A UI fica com isto e chama `shutdown` ao sair.
+/// The collection threads. The UI holds this and calls `shutdown` on exit.
 pub struct Workers {
     hooks: thread::JoinHandle<Result<(), String>>,
     aggregator: thread::JoinHandle<()>,
@@ -78,13 +78,13 @@ pub struct Workers {
 }
 
 impl Workers {
-    /// Para os hooks, faz o último flush e espera que as threads terminem.
+    /// Stops the hooks, does the final flush and waits for the threads to finish.
     pub fn shutdown(self) {
         hooks::stop();
         match self.hooks.join() {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => eprintln!("erro nos hooks: {e}"),
-            Err(_) => eprintln!("a thread dos hooks entrou em pânico"),
+            Ok(Err(e)) => eprintln!("hooks error: {e}"),
+            Err(_) => eprintln!("the hooks thread panicked"),
         }
         let _ = self.quit_tx.send(Msg::Quit);
         let _ = self.aggregator.join();
@@ -94,30 +94,30 @@ impl Workers {
 fn main() {
     let args = Args::parse();
     if args.debug && !cfg!(debug_assertions) {
-        // Em release o executável não tem consola; cria uma para o resumo.
+        // In release the executable has no console; create one for the summary.
         unsafe { AllocConsole() };
     }
     if !args.custom_db && win::already_running("Local\\KeyStats") {
-        // Abrir o .exe outra vez abre a janela da instância que já está a correr.
+        // Opening the .exe again opens the window of the instance that is already running.
         if !tray::open_in_running_instance() {
-            win::message_box("O KeyStats já está a correr (ícone na bandeja).", false);
+            win::message_box("KeyStats is already running (icon in the tray).", false);
         }
         return;
     }
     unsafe { SetConsoleCtrlHandler(Some(on_console_ctrl), 1) };
 
-    // Sem base de dados a recolha continua, mas fica só em memória.
+    // Without a database collection continues, but stays in memory only.
     let db = match Db::open(&args.db_path) {
         Ok(db) => {
             if args.debug {
-                println!("base de dados: {}", args.db_path.display());
+                println!("database: {}", args.db_path.display());
             }
             Some(db)
         }
         Err(e) => {
-            let text = format!("Não foi possível abrir {}: {e}", args.db_path.display());
+            let text = format!("Could not open {}: {e}", args.db_path.display());
             eprintln!("{text}");
-            win::message_box(&format!("{text}\n\nOs dados ficam só em memória."), true);
+            win::message_box(&format!("{text}\n\nData will be kept in memory only."), true);
             None
         }
     };
@@ -126,36 +126,36 @@ fn main() {
     let quit_tx = tx.clone();
     let ui_context = ui::Context { db_path: args.db_path.clone(), tx: tx.clone() };
 
-    // A opção da linha de comandos ou a definição guardada (janela de opções).
+    // The command-line option or the saved setting (options window).
     let count_injected = args.count_injected || db.as_ref().is_some_and(Db::count_injected);
     let debug = args.debug;
     let aggregator = thread::Builder::new()
         .name("aggregator".into())
         .spawn(move || aggregator::run(rx, db, debug))
-        .expect("não foi possível criar a thread agregadora");
+        .expect("could not create the aggregator thread");
     let hooks = thread::Builder::new()
         .name("hooks".into())
         .spawn(move || {
             let result = hooks::run(tx, count_injected);
             if let Err(e) = &result {
-                win::message_box(&format!("O KeyStats não consegue recolher input: {e}"), true);
+                win::message_box(&format!("KeyStats cannot collect input: {e}"), true);
             }
             result
         })
-        .expect("não foi possível criar a thread dos hooks");
+        .expect("could not create the hooks thread");
 
     if let Err(e) = tray::run(Workers { hooks, aggregator, quit_tx }, ui_context) {
-        eprintln!("erro na bandeja: {e}");
-        win::message_box(&format!("Não foi possível criar o ícone na bandeja: {e}"), true);
+        eprintln!("tray error: {e}");
+        win::message_box(&format!("Could not create the tray icon: {e}"), true);
     }
     FINISHED.store(true, Ordering::SeqCst);
 }
 
-/// Ctrl+C ou fechar a consola: pede à UI para sair; o flush é feito à saída.
+/// Ctrl+C or closing the console: asks the UI to quit; the flush happens on exit.
 unsafe extern "system" fn on_console_ctrl(ctrl_type: u32) -> BOOL {
     tray::request_quit();
-    // Ao fechar a consola, o Windows mata o processo assim que o handler devolve.
-    // Espera pelo flush final, no máximo ~4 s.
+    // When the console is closed, Windows kills the process as soon as the handler returns.
+    // Wait for the final flush, at most ~4 s.
     if ctrl_type != CTRL_C_EVENT && ctrl_type != CTRL_BREAK_EVENT {
         for _ in 0..40 {
             if FINISHED.load(Ordering::SeqCst) {

@@ -1,4 +1,4 @@
-//! Aplicação em foco: só o nome do executável, nunca o título da janela.
+//! Focused application: only the executable name, never the window title.
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
 use windows_sys::Win32::System::Threading::{
@@ -6,8 +6,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-pub const NO_APP: &str = "(nenhuma)";
-pub const UNKNOWN_APP: &str = "(desconhecida)";
+pub const NO_APP: &str = "(none)";
+pub const UNKNOWN_APP: &str = "(unknown)";
 
 pub fn pid_of(hwnd: HWND) -> u32 {
     if hwnd.is_null() {
@@ -22,13 +22,13 @@ pub fn foreground_pid() -> u32 {
     pid_of(unsafe { GetForegroundWindow() })
 }
 
-/// Nome do executável em minúsculas (ex.: "code.exe").
+/// Executable name in lowercase (e.g. "code.exe").
 pub fn exe_name(pid: u32) -> String {
     if pid == 0 {
         return NO_APP.to_string();
     }
     unsafe {
-        // PROCESS_QUERY_LIMITED_INFORMATION também funciona para processos elevados.
+        // PROCESS_QUERY_LIMITED_INFORMATION also works for elevated processes.
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
             return UNKNOWN_APP.to_string();

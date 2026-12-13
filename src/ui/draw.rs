@@ -1,4 +1,4 @@
-//! Peças de desenho partilhadas pelas vistas com heatmap: texto, retângulos, legenda e
+//! Drawing pieces shared by the heatmap views: text, rectangles, legend and
 //! tooltip.
 
 use windows_sys::Win32::Foundation::{RECT, SIZE};
@@ -34,7 +34,7 @@ pub fn create_font(height: i32, weight: i32) -> HFONT {
     }
 }
 
-/// Uma linha de texto alinhada no retângulo (com "…" se não couber).
+/// One line of text aligned in the rectangle (with "…" if it does not fit).
 pub fn text(hdc: HDC, text: &str, rc: &RECT, align: DRAW_TEXT_FORMAT) {
     let text = wide(text);
     let mut rc = *rc;
@@ -56,7 +56,7 @@ pub fn fill(hdc: HDC, rc: &RECT, hex: u32) {
     }
 }
 
-/// Valores por baixo da barra da escala.
+/// Values below the scale bar.
 pub struct LegendScale {
     pub left: String,
     pub mid: String,
@@ -64,8 +64,8 @@ pub struct LegendScale {
     pub log: bool,
 }
 
-/// Legenda: amostra de "sem dados", a barra da escala com 3 etiquetas e o tipo de escala.
-/// Sem escala (nada no período) mostra `empty` no lugar da barra. Usa a fonte já selecionada.
+/// Legend: "no data" swatch, the scale bar with 3 labels and the scale type.
+/// Without a scale (nothing in the period) it shows `empty` in place of the bar. Uses the font already selected.
 pub fn legend(hdc: HDC, x: i32, y: i32, none_label: &str, scale: Option<LegendScale>, empty: &str) {
     let mut x = x;
     let sw = px(12);
@@ -84,7 +84,7 @@ pub fn legend(hdc: HDC, x: i32, y: i32, none_label: &str, scale: Option<LegendSc
         return;
     };
 
-    // Barra da escala, em degraus finos.
+    // Scale bar, in thin steps.
     let bar_w = px(220);
     let steps = 64;
     for i in 0..steps {
@@ -99,13 +99,13 @@ pub fn legend(hdc: HDC, x: i32, y: i32, none_label: &str, scale: Option<LegendSc
     text(hdc, &scale.mid, &labels, DT_CENTER);
     text(hdc, &scale.right, &labels, DT_RIGHT);
 
-    let caption = if scale.log { "escala logarítmica" } else { "escala linear" };
+    let caption = if scale.log { "logarithmic scale" } else { "linear scale" };
     let x = x + bar_w + px(12);
     let w = text_size(hdc, caption).cx;
     text(hdc, caption, &line(x, w), DT_LEFT);
 }
 
-/// Caixa junto ao rato, abaixo e à direita, sem sair de `area`. Usa a fonte já selecionada.
+/// Box next to the mouse, below and to the right, without leaving `area`. Uses the font already selected.
 pub fn tooltip(hdc: HDC, area: &RECT, mx: i32, my: i32, label: &str) {
     let size = text_size(hdc, label);
     let (w, h) = (size.cx + px(16), size.cy + px(10));

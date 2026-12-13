@@ -1,4 +1,4 @@
-//! Pequenos utilitários Win32.
+//! Small Win32 utilities.
 
 use std::ptr;
 
@@ -8,7 +8,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW,
 };
 
-/// String UTF-16 terminada em zero, para passar à API.
+/// Zero-terminated UTF-16 string, to pass to the API.
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -20,8 +20,8 @@ pub fn message_box(text: &str, error: bool) {
     unsafe { MessageBoxW(ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | icon) };
 }
 
-/// Cria o mutex com nome da instância única. Devolve `true` se já havia outra instância.
-/// O handle fica aberto até o processo terminar.
+/// Creates the named single-instance mutex. Returns `true` if another instance already existed.
+/// The handle stays open until the process exits.
 pub fn already_running(name: &str) -> bool {
     let name = wide(name);
     unsafe {
