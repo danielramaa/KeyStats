@@ -31,12 +31,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{CONTEXT, message_font, scale};
 use crate::aggregator::Msg;
 use crate::db::{Db, parse_app_list};
-use crate::{autostart, hooks, win};
+use crate::{autostart, hooks, update, win};
 
 const CLASS: &str = "KeyStatsOptions";
 const ID_AUTOSTART: usize = 201;
 const ID_INJECTED: usize = 202;
 const ID_DELETE: usize = 204;
+const ID_UPDATES: usize = 205;
 /// A long path gets a "…" in the middle instead of being cut off at the end.
 const SS_PATHELLIPSIS: u32 = 0x8000;
 
@@ -44,6 +45,7 @@ const SS_PATHELLIPSIS: u32 = 0x8000;
 struct Controls {
     autostart: HWND,
     injected: HWND,
+    updates: HWND,
     excluded: HWND,
     data_label: HWND,
 }
@@ -87,7 +89,7 @@ pub fn open(owner: HWND) {
 
         OWNER.set(owner);
         let dpi = if owner.is_null() { GetDpiForSystem() } else { GetDpiForWindow(owner) };
-        let (class, title) = (win::wide(CLASS), win::wide("KeyStats Options"));
+        let (class, title) = (win::wide(CLASS), win::wide(&format!("KeyStats {} — Options", update::CURRENT)));
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             class.as_ptr(),
@@ -96,7 +98,7 @@ pub fn open(owner: HWND) {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             scale(560, dpi),
-            scale(470, dpi),
+            scale(498, dpi),
             owner,
             ptr::null_mut(),
             hinstance,
@@ -202,6 +204,15 @@ fn on_create(hwnd: HWND) {
             ID_INJECTED,
             (m, m + s(28), w, s(24)),
         );
+        let updates = control(
+            hwnd,
+            "BUTTON",
+            "Check for updates when KeyStats starts (asks before installing)",
+            check,
+            0,
+            ID_UPDATES,
+            (m, m + s(56), w, s(24)),
+        );
         let label = control(
             hwnd,
             "STATIC",
@@ -210,11 +221,11 @@ fn on_create(hwnd: HWND) {
             0,
             0,
             0,
-            (m, m + s(68), w, s(36)),
+            (m, m + s(96), w, s(36)),
         );
         let edit_style = WS_TABSTOP | WS_GROUP | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
-        let excluded = control(hwnd, "EDIT", "", edit_style, WS_EX_CLIENTEDGE, 0, (m, m + s(108), w, s(140)));
-        let data_label = control(hwnd, "STATIC", "", SS_PATHELLIPSIS, 0, 0, (m, m + s(262), w, s(20)));
+        let excluded = control(hwnd, "EDIT", "", edit_style, WS_EX_CLIENTEDGE, 0, (m, m + s(136), w, s(140)));
+        let data_label = control(hwnd, "STATIC", "", SS_PATHELLIPSIS, 0, 0, (m, m + s(290), w, s(20)));
         let delete = control(
             hwnd,
             "BUTTON",
@@ -222,16 +233,16 @@ fn on_create(hwnd: HWND) {
             WS_TABSTOP | BS_PUSHBUTTON as u32,
             0,
             ID_DELETE,
-            (m, m + s(288), s(200), s(30)),
+            (m, m + s(316), s(200), s(30)),
         );
-        let bottom = m + s(350);
+        let bottom = m + s(378);
         let ok_style = WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON as u32;
         let ok = control(hwnd, "BUTTON", "OK", ok_style, 0, IDOK as usize, (m + w - s(208), bottom, s(100), s(30)));
         let cancel_style = WS_TABSTOP | BS_PUSHBUTTON as u32;
         let cancel = control(hwnd, "BUTTON", "Cancel", cancel_style, 0, IDCANCEL as usize, (m + w - s(100), bottom, s(100), s(30)));
 
         let font = message_font(dpi);
-        for c in [autostart, injected, label, excluded, data_label, delete, ok, cancel] {
+        for c in [autostart, injected, updates, label, excluded, data_label, delete, ok, cancel] {
             SendMessageW(c, WM_SETFONT, font as usize, 1);
         }
         FONT.set(font);
@@ -239,11 +250,12 @@ fn on_create(hwnd: HWND) {
         let set_check = |c: HWND, on: bool| SendMessageW(c, BM_SETCHECK, if on { BST_CHECKED as usize } else { 0 }, 0);
         set_check(autostart, autostart::is_enabled(autostart::VALUE_NAME));
         set_check(injected, hooks::count_injected());
+        set_check(updates, DB.with_borrow(|db| db.as_ref().is_none_or(Db::check_updates)));
         let apps = DB.with_borrow(|db| db.as_ref().map(Db::excluded_apps).unwrap_or_default());
         let text = win::wide(&apps.join("\r\n"));
         SetWindowTextW(excluded, text.as_ptr());
 
-        CONTROLS.set(Some(Controls { autostart, injected, excluded, data_label }));
+        CONTROLS.set(Some(Controls { autostart, injected, updates, excluded, data_label }));
     }
     update_data_label(db_path.as_deref());
 }
@@ -290,11 +302,14 @@ fn save(hwnd: HWND) -> bool {
     let Some(c) = CONTROLS.get() else { return true };
     let apps = parse_app_list(&text_of(c.excluded));
     let injected = is_checked(c.injected);
+    // Takes effect on the next start.
+    let updates = is_checked(c.updates);
 
     let saved = DB.with_borrow(|db| -> Result<(), String> {
         let db = db.as_ref().ok_or("the database is not open")?;
         db.set_excluded_apps(&apps).map_err(|e| e.to_string())?;
-        db.set_count_injected(injected).map_err(|e| e.to_string())
+        db.set_count_injected(injected).map_err(|e| e.to_string())?;
+        db.set_check_updates(updates).map_err(|e| e.to_string())
     });
     if let Err(e) = saved {
         message(hwnd, &format!("Could not save the options: {e}"), MB_OK | MB_ICONERROR);

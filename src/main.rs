@@ -4,7 +4,10 @@
 //! - `--debug`: prints a summary every 5 s; Ctrl+C quits (with a final flush).
 //! - `--count-injected`: also counts software-generated input (AutoHotkey, SendInput, ...).
 //! - `--db <path>`: uses another database instead of `%LOCALAPPDATA%\KeyStats\stats.db`.
-//!   In this mode the single-instance check is skipped (useful for testing).
+//!   In this mode the single-instance check and the automatic update check are skipped
+//!   (useful for testing).
+//! - `--after-update <pid>`: used by an update to start the new version; waits for the old
+//!   process to exit first.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -14,9 +17,11 @@ mod db;
 mod foreground;
 mod hooks;
 mod icon;
+mod json;
 mod keys;
 mod tray;
 mod ui;
+mod update;
 mod win;
 
 use std::path::PathBuf;
@@ -41,6 +46,7 @@ struct Args {
     count_injected: bool,
     db_path: PathBuf,
     custom_db: bool,
+    after_update: Option<u32>,
 }
 
 impl Args {
@@ -50,6 +56,7 @@ impl Args {
             count_injected: false,
             db_path: Db::default_path(),
             custom_db: false,
+            after_update: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -63,6 +70,7 @@ impl Args {
                     }
                     None => eprintln!("--db needs a path"),
                 },
+                "--after-update" => args.after_update = it.next().and_then(|pid| pid.parse().ok()),
                 other => eprintln!("unknown argument: {other}"),
             }
         }
@@ -97,6 +105,9 @@ fn main() {
         // In release the executable has no console; create one for the summary.
         unsafe { AllocConsole() };
     }
+    // After an update the previous version may still be saving its data: wait for it, so its
+    // single-instance mutex is gone, and delete its old .exe.
+    update::finish(args.after_update);
     if !args.custom_db && win::already_running("Local\\KeyStats") {
         // Opening the .exe again opens the window of the instance that is already running.
         if !tray::open_in_running_instance() {
@@ -128,6 +139,10 @@ fn main() {
 
     // The command-line option or the saved setting (options window).
     let count_injected = args.count_injected || db.as_ref().is_some_and(Db::count_injected);
+    // Development builds and test databases never replace their own .exe on their own.
+    let check_updates = !cfg!(debug_assertions)
+        && !args.custom_db
+        && db.as_ref().is_none_or(Db::check_updates);
     let debug = args.debug;
     let aggregator = thread::Builder::new()
         .name("aggregator".into())
@@ -144,7 +159,7 @@ fn main() {
         })
         .expect("could not create the hooks thread");
 
-    if let Err(e) = tray::run(Workers { hooks, aggregator, quit_tx }, ui_context) {
+    if let Err(e) = tray::run(Workers { hooks, aggregator, quit_tx }, ui_context, check_updates) {
         eprintln!("tray error: {e}");
         win::message_box(&format!("Could not create the tray icon: {e}"), true);
     }

@@ -42,7 +42,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_PUSHLIKE, CB_ADDSTRING, SW_HIDE, SW_SHOW,
     CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetSystemMetrics, GetWindowRect,
-    HICON, HMENU, ICON_BIG, ICON_SMALL, IDC_ARROW, IsIconic, KillTimer, LoadCursorW, MINMAXINFO,
+    HICON, HMENU, ICON_BIG, ICON_SMALL, IDC_ARROW, IDYES, IsIconic, KillTimer, LoadCursorW,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_YESNO,
+    MINMAXINFO, MessageBoxW,
     CS_HREDRAW, CS_VREDRAW, MoveWindow, NONCLIENTMETRICSW, RegisterClassW, SM_CXICON, SM_CXSMICON,
     SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SystemParametersInfoW, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE, WM_COMMAND,
@@ -263,6 +265,23 @@ fn modal<T>(dialog: impl FnOnce() -> T) -> T {
         crate::tray::request_quit();
     }
     result
+}
+
+/// Message box over the main window (if open), counted as a modal dialog.
+fn message(text: &str, style: u32) -> i32 {
+    let (text, caption) = (win::wide(text), win::wide("KeyStats"));
+    let owner = main_window();
+    modal(|| unsafe { MessageBoxW(owner, text.as_ptr(), caption.as_ptr(), style | MB_SETFOREGROUND) })
+}
+
+/// Yes/No question (e.g. from the tray). `true` if the answer is Yes.
+pub fn ask(text: &str) -> bool {
+    message(text, MB_YESNO | MB_ICONQUESTION) == IDYES
+}
+
+/// Information or error message (e.g. from the tray).
+pub fn tell(text: &str, error: bool) {
+    message(text, MB_OK | if error { MB_ICONERROR } else { MB_ICONINFORMATION });
 }
 
 /// The tray asks before quitting. `false` if a dialog is open: in that case the app quits
