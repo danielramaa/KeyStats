@@ -174,6 +174,8 @@ KeyStats/
     tray.rs             → tray icon and menu, invisible window (session end)
     icon.rs             → icon drawn in code (blue / grey when paused) and the .exe's .ico
     win.rs              → Win32 utilities (UTF-16 strings, MessageBox, single instance)
+    update.rs           → updates from GitHub Releases (WinHTTP, SHA-256, swapping the .exe)
+    json.rs             → minimal JSON parser for the GitHub API answer
     ui/
       mod.rs            → main window: view buttons, period, layout, DPI, refresh
       canvas.rs         → visual area (GDI with double buffering)
@@ -437,12 +439,38 @@ are given in English: the interface was in Portuguese until phase 10.
   label is now "Space").
 - 54 tests (+ the version 2 migration, directly and by opening a version 1 database file).
 
+### Phase 11 — Automatic updates ✅ (end-to-end test needs a public release)
+- **Where:** GitHub Releases of `danielramaa/KeyStats` (the repository has to be public, since the
+  app has no token). `GET /repos/danielramaa/KeyStats/releases/latest`; 404 = nothing published.
+- **When:** 15 s after starting (release builds only, not with `--db`, and only if the
+  `check_updates` setting is on, which is the default) and from "Check for updates…" in the
+  tray menu, which also says when there is nothing new or the check failed.
+- **Asking:** "KeyStats X is available (you have Y). Update now?". The download runs on another
+  thread; the tray menu item is greyed out meanwhile.
+- **Checking:** the SHA-256 comes from the asset's `digest` field or from `keystats.exe.sha256`;
+  without one the update is refused. The file must also start with `MZ`.
+- **Swapping:** a running `.exe` cannot be overwritten but can be renamed: `keystats.exe` →
+  `keystats.old.exe`, the download → `keystats.exe` (back again if that fails). The app then
+  quits through the normal path (final flush; a pending dialog delays it, as with "Quit") and
+  starts the new `.exe` with `--after-update <pid>`. The new one waits up to 30 s for that
+  process to exit, so the single-instance mutex is free, and deletes `keystats.old.exe`.
+- **No new dependencies:** HTTPS with WinHTTP (system proxy, certificates and TLS), SHA-256 with
+  `BCryptHash`, and a small JSON parser (`json.rs`). The `.exe` grew from 1.85 to 2.0 MB.
+- Options: "Check for updates when KeyStats starts" (setting `check_updates`), applied on the
+  next start. The options window title shows the version.
+- Version 0.2.0. `release.ps1` builds, tests and publishes `vX.Y.Z` with the `.exe` and its
+  `.sha256`; a test checks that `Cargo.toml`, `res/app.rc` and `res/app.manifest` agree.
+- 63 tests (+ JSON, versions, release parsing, SHA-256, URLs, version resources, setting).
+- **Verified:** release build; a real call to the GitHub API over WinHTTP works (it answers 404
+  while the repository is private). Still to test: a full update from a published release.
+
 ## Ideas for later
 
 - Bigrams to estimate finger effort and compare layouts (Colemak, Dvorak)
 - Balance between the left and the right hand
 - Distance travelled by the fingers
 - Weekly summary in a tray notification
+- Sign the executable, so updates can also be checked by signature and not only by SHA-256
 - `.msi` installer (WiX or `cargo-wix`)
 
 ## Known risks
