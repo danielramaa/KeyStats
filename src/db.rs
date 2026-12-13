@@ -487,6 +487,15 @@ impl Db {
         self.set_setting("count_injected", if on { "1" } else { "0" })
     }
 
+    /// Check GitHub for a new version on start (setting `check_updates`, on by default).
+    pub fn check_updates(&self) -> bool {
+        self.setting("check_updates").ok().flatten().as_deref() != Some("0")
+    }
+
+    pub fn set_check_updates(&self, on: bool) -> rusqlite::Result<()> {
+        self.set_setting("check_updates", if on { "1" } else { "0" })
+    }
+
     /// Deletes all statistics (settings are kept) and returns the space to the disk.
     pub fn delete_all(&mut self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
@@ -573,6 +582,16 @@ mod tests {
         assert!(!db.count_injected());
         db.set_count_injected(true).unwrap();
         assert!(db.count_injected());
+    }
+
+    #[test]
+    fn check_updates_setting() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(db.check_updates());
+        db.set_check_updates(false).unwrap();
+        assert!(!db.check_updates());
+        db.set_check_updates(true).unwrap();
+        assert!(db.check_updates());
     }
 
     #[test]

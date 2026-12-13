@@ -5,8 +5,8 @@
 1 ICON "res/app.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
 FILEFLAGSMASK 0x3F
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -20,8 +20,8 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "KeyStats"
             VALUE "ProductName", "KeyStats"
-            VALUE "FileVersion", "0.1.0"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "FileVersion", "0.2.0"
+            VALUE "ProductVersion", "0.2.0"
             VALUE "OriginalFilename", "keystats.exe"
             VALUE "InternalName", "keystats"
         END
