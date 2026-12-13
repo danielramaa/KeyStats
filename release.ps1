@@ -11,10 +11,14 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
-$cargo = 'cargo'
+# Rust is not always on the PATH. The build script (embed-resource) runs `rustc` by name, so
+# the toolchain folder has to be on the PATH, not just the full path to cargo.
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    $cargo = Join-Path $env:USERPROFILE '.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe'
+    $toolchain = Join-Path $env:USERPROFILE '.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin'
+    if (-not (Test-Path (Join-Path $toolchain 'cargo.exe'))) { throw "Rust was not found (looked in $toolchain)." }
+    $env:Path = "$toolchain;$env:Path"
 }
+$cargo = 'cargo'
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $tag = "v$version"
