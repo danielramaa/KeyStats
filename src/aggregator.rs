@@ -311,7 +311,7 @@ impl Aggregator {
         let apps: Vec<String> = apps
             .iter()
             .take(5)
-            .map(|(exe, a)| format!("{exe} {:.0}s/{}t/{}c", a.active_ms as f64 / 1000.0, a.keys, a.clicks))
+            .map(|(exe, a)| format!("{exe} {:.0}s/{}k/{}c", a.active_ms as f64 / 1000.0, a.keys, a.clicks))
             .collect();
 
         format!(

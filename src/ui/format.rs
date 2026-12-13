@@ -18,17 +18,16 @@ pub fn int(n: i64) -> String {
 
 /// Short version for small spaces (inside the keys): 937, "9.1k", "12k", "1.2M".
 pub fn compact(n: i64) -> String {
-    let short = |v: f64, unit: &str| {
-        if v < 10.0 {
-            format!("{v:.1}{unit}")
-        } else {
-            format!("{v:.0}{unit}")
-        }
-    };
-    match n {
-        ..1_000 => n.to_string(),
-        ..1_000_000 => short(n as f64 / 1e3, "k"),
-        _ => short(n as f64 / 1e6, "M"),
+    if n < 1_000 {
+        return n.to_string();
+    }
+    // Decide on the value as it will be shown (after rounding), so 9,960 is "10k" and not
+    // "10.0k", and 999,600 is "1.0M" and not "1000k".
+    let (v, unit) = if (n as f64 / 1e3).round() < 1_000.0 { (n as f64 / 1e3, "k") } else { (n as f64 / 1e6, "M") };
+    if (v * 10.0).round() < 100.0 {
+        format!("{v:.1}{unit}")
+    } else {
+        format!("{v:.0}{unit}")
     }
 }
 
@@ -89,6 +88,12 @@ mod tests {
         assert_eq!(compact(9_100), "9.1k");
         assert_eq!(compact(12_403), "12k");
         assert_eq!(compact(1_234_567), "1.2M");
+        // Rounding boundaries.
+        assert_eq!(compact(9_940), "9.9k");
+        assert_eq!(compact(9_960), "10k");
+        assert_eq!(compact(999_400), "999k");
+        assert_eq!(compact(999_600), "1.0M");
+        assert_eq!(compact(9_960_000), "10M");
     }
 
     #[test]

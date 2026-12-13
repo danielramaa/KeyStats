@@ -65,8 +65,8 @@ Changes apply immediately, without restarting.
 | Activity | day, hour, active minutes |
 | Applications | application, active time (min), keys, clicks, days, last day |
 
-The file is standard CSV (`,` separator and decimal point), in UTF-8 with a BOM so Excel
-reads it correctly.
+The file uses `;` and a decimal comma, in UTF-8 with a BOM, so it opens directly in Excel with
+Portuguese regional settings.
 
 ## Building
 

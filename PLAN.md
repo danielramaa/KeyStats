@@ -397,9 +397,9 @@ are given in English: the interface was in Portuguese until phase 10.
     `VACUUM`. The options are kept;
   - the main window is disabled while the options are open; Tab, Enter and Esc
     work (`IsDialogMessageW` for both windows).
-- **Export CSV** (`export.rs`): the current view for the chosen period. At the time it used `;`,
-  decimal comma and UTF-8 with a BOM (Portuguese Excel), with the Windows save dialog and a
-  suggested name (see phase 10 for the current format).
+- **Export CSV** (`export.rs`): the current view for the chosen period. Uses `;`, decimal comma
+  and UTF-8 with a BOM (Excel with Portuguese regional settings), with the Windows save dialog and a
+  suggested name.
 - **Modal dialogs and quitting:** "Quit" with the save dialog or a MessageBox open stays
   pending until they close (`ui::modal`). Before, it crashed: the main window was destroyed
   with the dialog running inside its `WM_COMMAND`. The data to export is also read
@@ -422,10 +422,12 @@ are given in English: the interface was in Portuguese until phase 10.
 ### Phase 10 — English translation ✅
 - The whole project is now in English: interface, messages, code comments, test names and
   messages, README and this plan (`PLANO.md` → `PLAN.md`).
-- Numbers in English style: `42,318`, `6.2%`, `1.23 km`, compact `2.5k` / `1.2M`; dates
+- Numbers in the interface in English style: `42,318`, `6.2%`, `1.23 km`, compact `2.5k` /
+  `1.2M` (rounded before choosing the unit, so never `10.0k` or `1000k`); dates
   stay as in Portugal, day/month/year (`06/12/2026`); weekdays Monday–Sunday; ranks as `3rd of 54`.
-- **CSV:** now standard CSV (`,` separator, decimal point), still UTF-8 with a BOM. The
-  suggested name is in English too (`keystats-keyboard-30-days-2026-12-07.csv`).
+- **CSV:** the format stays the same (`;`, decimal comma, UTF-8 with a BOM) so it keeps opening
+  directly in Excel with Portuguese regional settings; only the headers, the button names and
+  the suggested name are in English (`keystats-keyboard-30-days-2026-12-07.csv`).
 - **Version resource:** language 0409 (English, United States) instead of 0816.
 - **Data stays compatible:** the database schema and the setting names were already in
   English. The only stored Portuguese text was the name of the placeholder apps, so schema
@@ -433,7 +435,7 @@ are given in English: the interface was in Portuguese until phase 10.
   merging the rows if both names exist on the same day.
 - The PT-PT keyboard layout stays: it is the physical keyboard being drawn (the Space bar
   label is now "Space").
-- 53 tests (+ the version 2 migration).
+- 54 tests (+ the version 2 migration, directly and by opening a version 1 database file).
 
 ## Ideas for later
 

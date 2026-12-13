@@ -734,6 +734,33 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_version_1_database_upgrades_it() {
+        let path = std::env::temp_dir().join(format!("keystats-test-v1-{}.db", std::process::id()));
+        {
+            // A database as the Portuguese build left it: version 1, old placeholder names.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(
+                "INSERT INTO app_stats VALUES (20261201, '(nenhuma)', 1, 2, 1000);
+                 INSERT INTO app_stats VALUES (20261202, '(desconhecida)', 3, 4, 2000);
+                 INSERT INTO app_stats VALUES (20261202, 'code.exe', 5, 6, 3000);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.sum("PRAGMA user_version"), 2);
+        let mut apps = db.app_totals(PeriodStart { ts: 0, day: 0 }).unwrap();
+        apps.sort_by(|a, b| a.exe.cmp(&b.exe));
+        let got: Vec<_> = apps.iter().map(|a| (a.exe.as_str(), a.active_ms)).collect();
+        assert_eq!(got, vec![("(none)", 1000), ("(unknown)", 2000), ("code.exe", 3000)]);
+        drop(db);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    }
+
+    #[test]
     fn reopen_keeps_data() {
         let path = std::env::temp_dir().join(format!("keystats-test-{}.db", std::process::id()));
         {

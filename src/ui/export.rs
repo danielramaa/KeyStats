@@ -1,7 +1,7 @@
 //! Export the current view (for the chosen period) to CSV.
 //!
-//! Standard CSV: "," separator, decimal point and UTF-8 with a BOM (without the BOM Excel
-//! reads non-ASCII characters as Latin-1).
+//! Format for Excel with Portuguese regional settings: ";" separator, decimal comma and UTF-8
+//! with a BOM (without the BOM Excel reads non-ASCII characters as Latin-1).
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,7 +21,7 @@ const BUTTONS: [&str; 5] = ["Left", "Right", "Middle", "X1", "X2"];
 
 /// A CSV field: quoted if it contains the separator, quotes or a line break.
 fn field(value: &str) -> String {
-    if value.contains([',', '"', '\n', '\r']) {
+    if value.contains([';', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_string()
@@ -31,7 +31,7 @@ fn field(value: &str) -> String {
 /// Complete file: BOM, header and rows separated by CRLF.
 pub fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
     let mut out = String::from("\u{FEFF}");
-    let line = |cells: Vec<String>| cells.iter().map(|c| field(c)).collect::<Vec<_>>().join(",") + "\r\n";
+    let line = |cells: Vec<String>| cells.iter().map(|c| field(c)).collect::<Vec<_>>().join(";") + "\r\n";
     out += &line(header.iter().map(|h| h.to_string()).collect());
     for row in rows {
         out += &line(row.clone());
@@ -39,9 +39,9 @@ pub fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Number with one decimal place.
+/// Number with one decimal place and a decimal comma.
 fn decimal(v: f64) -> String {
-    format!("{v:.1}")
+    format!("{v:.1}").replace('.', ",")
 }
 
 /// Header and rows of the view for the period.
@@ -113,7 +113,7 @@ fn ask_path(owner: HWND, suggested: &str) -> Option<PathBuf> {
         *dst = src;
     }
     // Pairs "description\0pattern\0", terminated by an extra \0.
-    let filter: Vec<u16> = "CSV (comma-separated)\0*.csv\0All files\0*.*\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = "CSV (semicolon-separated)\0*.csv\0All files\0*.*\0\0".encode_utf16().collect();
     let (title, ext) = (wide("Export to CSV"), wide("csv"));
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -182,8 +182,8 @@ mod tests {
 
     #[test]
     fn csv_format() {
-        let out = csv(&["A", "B"], &[vec!["x,y".into(), "says \"hi\"".into()], vec!["1".into(), "2.5".into()]]);
-        assert_eq!(out, "\u{FEFF}A,B\r\n\"x,y\",\"says \"\"hi\"\"\"\r\n1,2.5\r\n");
+        let out = csv(&["A", "B"], &[vec!["x;y".into(), "says \"hi\"".into()], vec!["1".into(), "2,5".into()]]);
+        assert_eq!(out, "\u{FEFF}A;B\r\n\"x;y\";\"says \"\"hi\"\"\"\r\n1;2,5\r\n");
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
 
         let (header, rows) = table(View::Keyboard, &db, all).unwrap();
         assert_eq!(header.len(), rows[0].len());
-        assert_eq!(rows[0], ["E", "0x012", "3", "100.0"]);
+        assert_eq!(rows[0], ["E", "0x012", "3", "100,0"]);
 
         let (_, rows) = table(View::Mouse, &db, all).unwrap();
         assert_eq!(rows[0], ["Right", "32", "48", "4"]);
