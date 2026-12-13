@@ -1,7 +1,7 @@
-//! Exportar a vista atual (no período escolhido) para CSV.
+//! Export the current view (for the chosen period) to CSV.
 //!
-//! Formato para o Excel em português: separador ";", vírgula decimal e UTF-8 com BOM (sem o
-//! BOM o Excel lê os acentos como Latin-1).
+//! Standard CSV: "," separator, decimal point and UTF-8 with a BOM (without the BOM Excel
+//! reads non-ASCII characters as Latin-1).
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,21 +17,21 @@ use crate::aggregator::CLICK_BIN_PX;
 use crate::db::{Db, PeriodStart};
 use crate::win::wide;
 
-const BUTTONS: [&str; 5] = ["Esquerdo", "Direito", "Meio", "X1", "X2"];
+const BUTTONS: [&str; 5] = ["Left", "Right", "Middle", "X1", "X2"];
 
-/// Um campo CSV: entre aspas se tiver separador, aspas ou mudança de linha.
+/// A CSV field: quoted if it contains the separator, quotes or a line break.
 fn field(value: &str) -> String {
-    if value.contains([';', '"', '\n', '\r']) {
+    if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_string()
     }
 }
 
-/// Ficheiro completo: BOM, cabeçalho e linhas separadas por CRLF.
+/// Complete file: BOM, header and rows separated by CRLF.
 pub fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
     let mut out = String::from("\u{FEFF}");
-    let line = |cells: Vec<String>| cells.iter().map(|c| field(c)).collect::<Vec<_>>().join(";") + "\r\n";
+    let line = |cells: Vec<String>| cells.iter().map(|c| field(c)).collect::<Vec<_>>().join(",") + "\r\n";
     out += &line(header.iter().map(|h| h.to_string()).collect());
     for row in rows {
         out += &line(row.clone());
@@ -39,12 +39,12 @@ pub fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Número com uma casa decimal e vírgula.
+/// Number with one decimal place.
 fn decimal(v: f64) -> String {
-    format!("{v:.1}").replace('.', ",")
+    format!("{v:.1}")
 }
 
-/// Cabeçalho e linhas da vista no período.
+/// Header and rows of the view for the period.
 fn table(view: View, db: &Db, start: PeriodStart) -> rusqlite::Result<(Vec<&'static str>, Vec<Vec<String>>)> {
     Ok(match view {
         View::Keyboard => {
@@ -57,7 +57,7 @@ fn table(view: View, db: &Db, start: PeriodStart) -> rusqlite::Result<(Vec<&'sta
                     vec![keyboard_view::label(key), format!("0x{key:03X}"), n.to_string(), decimal(pct)]
                 })
                 .collect();
-            (vec!["Tecla", "Scan code", "Contagem", "% do total"], rows)
+            (vec!["Key", "Scan code", "Count", "% of total"], rows)
         }
         View::Mouse => {
             let mut bins = db.click_bins(start)?;
@@ -69,7 +69,7 @@ fn table(view: View, db: &Db, start: PeriodStart) -> rusqlite::Result<(Vec<&'sta
                     vec![name.to_string(), (bx * CLICK_BIN_PX).to_string(), (by * CLICK_BIN_PX).to_string(), n.to_string()]
                 })
                 .collect();
-            (vec!["Botão", "X (px)", "Y (px)", "Cliques"], rows)
+            (vec!["Button", "X (px)", "Y (px)", "Clicks"], rows)
         }
         View::Activity => {
             let rows = db
@@ -77,7 +77,7 @@ fn table(view: View, db: &Db, start: PeriodStart) -> rusqlite::Result<(Vec<&'sta
                 .into_iter()
                 .map(|(day, hour, minutes)| vec![day, format!("{hour:02}:00"), minutes.to_string()])
                 .collect();
-            (vec!["Dia", "Hora", "Minutos ativos"], rows)
+            (vec!["Day", "Hour", "Active minutes"], rows)
         }
         View::Apps => {
             let mut apps = db.app_totals(start)?;
@@ -96,7 +96,7 @@ fn table(view: View, db: &Db, start: PeriodStart) -> rusqlite::Result<(Vec<&'sta
                     ]
                 })
                 .collect();
-            (vec!["Aplicação", "Tempo ativo (min)", "Teclas", "Cliques", "Dias", "Último dia"], rows)
+            (vec!["Application", "Active time (min)", "Keys", "Clicks", "Days", "Last day"], rows)
         }
     })
 }
@@ -106,15 +106,15 @@ fn message(owner: HWND, text: &str, style: u32) {
     super::modal(|| unsafe { MessageBoxW(owner, text.as_ptr(), caption.as_ptr(), style) });
 }
 
-/// Pergunta onde guardar (diálogo do Windows). `None` se a pessoa cancelar.
+/// Asks where to save (Windows dialog). `None` if the person cancels.
 fn ask_path(owner: HWND, suggested: &str) -> Option<PathBuf> {
     let mut file = [0u16; 1024];
     for (dst, src) in file.iter_mut().zip(suggested.encode_utf16().take(1000)) {
         *dst = src;
     }
-    // Pares "descrição\0padrão\0", terminados por um \0 extra.
-    let filter: Vec<u16> = "CSV (separado por ;)\0*.csv\0Todos os ficheiros\0*.*\0\0".encode_utf16().collect();
-    let (title, ext) = (wide("Exportar para CSV"), wide("csv"));
+    // Pairs "description\0pattern\0", terminated by an extra \0.
+    let filter: Vec<u16> = "CSV (comma-separated)\0*.csv\0All files\0*.*\0\0".encode_utf16().collect();
+    let (title, ext) = (wide("Export to CSV"), wide("csv"));
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -134,19 +134,19 @@ fn ask_path(owner: HWND, suggested: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&file[..len])))
 }
 
-/// Dados já lidos, prontos a guardar.
+/// Data already read, ready to save.
 pub struct Prepared {
     header: Vec<&'static str>,
     rows: Vec<Vec<String>>,
     suggested_name: String,
 }
 
-/// Lê os dados da vista. Fica separado de `save` porque o diálogo de guardar tem um loop de
-/// mensagens próprio, e a ligação à base de dados não pode ficar emprestada enquanto ele está
-/// aberto (sair da app nesse momento fechava a ligação a meio do empréstimo).
+/// Reads the view's data. Kept separate from `save` because the save dialog has its own message
+/// loop, and the database connection cannot stay borrowed while it is open (quitting the app
+/// at that moment closed the connection in the middle of the borrow).
 pub fn prepare(view: View, period_label: &str, db: Option<&Db>, start: Option<PeriodStart>) -> Result<Prepared, String> {
     let (Some(db), Some(start)) = (db, start) else {
-        return Err("a base de dados não está disponível".into());
+        return Err("the database is not available".into());
     };
     let (header, rows) = table(view, db, start).map_err(|e| e.to_string())?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -156,22 +156,22 @@ pub fn prepare(view: View, period_label: &str, db: Option<&Db>, start: Option<Pe
     Ok(Prepared { header, rows, suggested_name })
 }
 
-/// Pergunta onde guardar, escreve o ficheiro e diz quantas linhas foram.
+/// Asks where to save, writes the file and says how many rows were written.
 pub fn save(owner: HWND, prepared: Result<Prepared, String>) {
     let p = match prepared {
         Ok(p) => p,
-        Err(e) => return message(owner, &format!("Não foi possível ler os dados: {e}"), MB_OK | MB_ICONERROR),
+        Err(e) => return message(owner, &format!("Could not read the data: {e}"), MB_OK | MB_ICONERROR),
     };
     let Some(path) = ask_path(owner, &p.suggested_name) else { return };
     match std::fs::write(&path, csv(&p.header, &p.rows)) {
         Ok(()) => {
             let lines = match p.rows.len() {
-                1 => "Exportada 1 linha".to_string(),
-                n => format!("Exportadas {n} linhas"),
+                1 => "Exported 1 row".to_string(),
+                n => format!("Exported {n} rows"),
             };
-            message(owner, &format!("{lines} para:\n{}", path.display()), MB_OK | MB_ICONINFORMATION)
+            message(owner, &format!("{lines} to:\n{}", path.display()), MB_OK | MB_ICONINFORMATION)
         }
-        Err(e) => message(owner, &format!("Não foi possível escrever o ficheiro: {e}"), MB_OK | MB_ICONERROR),
+        Err(e) => message(owner, &format!("Could not write the file: {e}"), MB_OK | MB_ICONERROR),
     }
 }
 
@@ -182,8 +182,8 @@ mod tests {
 
     #[test]
     fn csv_format() {
-        let out = csv(&["A", "B"], &[vec!["x;y".into(), "diz \"olá\"".into()], vec!["1".into(), "2,5".into()]]);
-        assert_eq!(out, "\u{FEFF}A;B\r\n\"x;y\";\"diz \"\"olá\"\"\"\r\n1;2,5\r\n");
+        let out = csv(&["A", "B"], &[vec!["x,y".into(), "says \"hi\"".into()], vec!["1".into(), "2.5".into()]]);
+        assert_eq!(out, "\u{FEFF}A,B\r\n\"x,y\",\"says \"\"hi\"\"\"\r\n1,2.5\r\n");
     }
 
     #[test]
@@ -199,10 +199,10 @@ mod tests {
 
         let (header, rows) = table(View::Keyboard, &db, all).unwrap();
         assert_eq!(header.len(), rows[0].len());
-        assert_eq!(rows[0], ["E", "0x012", "3", "100,0"]);
+        assert_eq!(rows[0], ["E", "0x012", "3", "100.0"]);
 
         let (_, rows) = table(View::Mouse, &db, all).unwrap();
-        assert_eq!(rows[0], ["Direito", "32", "48", "4"]);
+        assert_eq!(rows[0], ["Right", "32", "48", "4"]);
 
         let (_, rows) = table(View::Activity, &db, all).unwrap();
         assert_eq!(rows.len(), 1);

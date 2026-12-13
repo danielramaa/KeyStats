@@ -1,4 +1,4 @@
-//! Arranque com o Windows: um valor em `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+//! Start with Windows: a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
 use std::path::Path;
 use std::ptr;
@@ -30,7 +30,7 @@ pub fn is_enabled(name: &str) -> bool {
     r == ERROR_SUCCESS
 }
 
-/// Regista `exe` para arrancar no login. Devolve o código de erro Win32 se falhar.
+/// Registers `exe` to start at login. Returns the Win32 error code on failure.
 pub fn enable(name: &str, exe: &Path) -> Result<(), u32> {
     let (key, name) = (wide(RUN_KEY), wide(name));
     let data = wide(&format!("\"{}\"", exe.display()));
@@ -47,13 +47,13 @@ pub fn enable(name: &str, exe: &Path) -> Result<(), u32> {
     if r == ERROR_SUCCESS { Ok(()) } else { Err(r) }
 }
 
-/// Liga ou desliga o arranque com o Windows do `.exe` que está a correr.
+/// Turns starting with Windows on or off for the running `.exe`.
 pub fn set(on: bool) -> Result<(), String> {
     if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        enable(VALUE_NAME, &exe).map_err(|code| format!("erro {code}"))
+        enable(VALUE_NAME, &exe).map_err(|code| format!("error {code}"))
     } else {
-        disable(VALUE_NAME).map_err(|code| format!("erro {code}"))
+        disable(VALUE_NAME).map_err(|code| format!("error {code}"))
     }
 }
 
@@ -67,20 +67,20 @@ pub fn disable(name: &str) -> Result<(), u32> {
 mod tests {
     use super::*;
 
-    /// Mexe no registo (com um nome de teste, que apaga no fim): corre só com
+    /// Touches the registry (with a test name, deleted at the end): runs only with
     /// `cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn enable_then_disable() {
         let name = "KeyStats-test";
-        let exe = Path::new(r"C:\caminho\de\teste\keystats.exe");
+        let exe = Path::new(r"C:\test\path\keystats.exe");
         disable(name).unwrap();
         assert!(!is_enabled(name));
         enable(name, exe).unwrap();
         assert!(is_enabled(name));
         disable(name).unwrap();
         assert!(!is_enabled(name));
-        // Apagar o que já não existe não é erro.
+        // Deleting what no longer exists is not an error.
         disable(name).unwrap();
     }
 }

@@ -1,8 +1,8 @@
-//! Teclado PT-PT ISO de 105 teclas (com o numérico), em unidades de tecla.
+//! 105-key PT-PT ISO keyboard (with the numeric keypad), in key units.
 //!
-//! Cada tecla é identificada pelo mesmo `key` que a recolha grava: scan code | 0x100 se for
-//! "extended". Como o scan code é a posição física, o heatmap fica certo seja qual for o
-//! layout ativo no Windows.
+//! Each key is identified by the same `key` that collection stores: scan code | 0x100 if
+//! "extended". Since the scan code is the physical position, the heatmap is correct whatever
+//! layout is active in Windows.
 
 pub struct Key {
     pub id: u16,
@@ -13,13 +13,13 @@ pub struct Key {
     pub h: f32,
 }
 
-/// Largura e altura totais, em unidades de tecla.
+/// Total width and height, in key units.
 pub const WIDTH: f32 = 22.5;
 pub const HEIGHT: f32 = 6.5;
 
-/// O Enter ISO tem forma de L: ocupa duas filas e é mais estreito na de baixo.
+/// The ISO Enter is L-shaped: it spans two rows and is narrower on the bottom one.
 pub const ISO_ENTER: u16 = 0x1C;
-/// Na fila de baixo, o Enter ISO começa este tanto mais à direita.
+/// On the bottom row, the ISO Enter starts this much further to the right.
 pub const ISO_ENTER_NOTCH: f32 = 0.25;
 
 const fn k(id: u16, label: &'static str, x: f32, y: f32, w: f32, h: f32) -> Key {
@@ -28,7 +28,7 @@ const fn k(id: u16, label: &'static str, x: f32, y: f32, w: f32, h: f32) -> Key 
 
 #[rustfmt::skip]
 pub const KEYS: &[Key] = &[
-    // Fila das funções
+    // Function row
     k(0x001, "Esc", 0.0, 0.0, 1.0, 1.0),
     k(0x03B, "F1", 2.0, 0.0, 1.0, 1.0), k(0x03C, "F2", 3.0, 0.0, 1.0, 1.0),
     k(0x03D, "F3", 4.0, 0.0, 1.0, 1.0), k(0x03E, "F4", 5.0, 0.0, 1.0, 1.0),
@@ -39,7 +39,7 @@ pub const KEYS: &[Key] = &[
     k(0x137, "PrtSc", 15.25, 0.0, 1.0, 1.0), k(0x046, "ScrLk", 16.25, 0.0, 1.0, 1.0),
     k(0x045, "Pause", 17.25, 0.0, 1.0, 1.0),
 
-    // Números
+    // Numbers
     k(0x029, "\\", 0.0, 1.5, 1.0, 1.0),
     k(0x002, "1", 1.0, 1.5, 1.0, 1.0), k(0x003, "2", 2.0, 1.5, 1.0, 1.0),
     k(0x004, "3", 3.0, 1.5, 1.0, 1.0), k(0x005, "4", 4.0, 1.5, 1.0, 1.0),
@@ -90,9 +90,9 @@ pub const KEYS: &[Key] = &[
     k(0x04F, "1", 18.5, 4.5, 1.0, 1.0), k(0x050, "2", 19.5, 4.5, 1.0, 1.0),
     k(0x051, "3", 20.5, 4.5, 1.0, 1.0), k(0x11C, "Enter", 21.5, 4.5, 1.0, 2.0),
 
-    // Fila de baixo
+    // Bottom row
     k(0x01D, "Ctrl", 0.0, 5.5, 1.25, 1.0), k(0x15B, "Win", 1.25, 5.5, 1.25, 1.0),
-    k(0x038, "Alt", 2.5, 5.5, 1.25, 1.0), k(0x039, "Espaço", 3.75, 5.5, 6.25, 1.0),
+    k(0x038, "Alt", 2.5, 5.5, 1.25, 1.0), k(0x039, "Space", 3.75, 5.5, 6.25, 1.0),
     k(0x138, "AltGr", 10.0, 5.5, 1.25, 1.0), k(0x15C, "Win", 11.25, 5.5, 1.25, 1.0),
     k(0x15D, "Menu", 12.5, 5.5, 1.25, 1.0), k(0x11D, "Ctrl", 13.75, 5.5, 1.25, 1.0),
     k(0x14B, "←", 15.25, 5.5, 1.0, 1.0), k(0x150, "↓", 16.25, 5.5, 1.0, 1.0),
@@ -104,11 +104,11 @@ pub fn find(id: u16) -> Option<&'static Key> {
     KEYS.iter().find(|k| k.id == id)
 }
 
-/// A tecla que está neste ponto (em unidades de tecla), se houver.
+/// The key at this point (in key units), if any.
 pub fn at(x: f32, y: f32) -> Option<&'static Key> {
     KEYS.iter().find(|k| {
         let inside = x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h;
-        // Canto em falta do Enter ISO (em baixo à esquerda).
+        // Missing corner of the ISO Enter (bottom left).
         let notch = k.id == ISO_ENTER && x < k.x + ISO_ENTER_NOTCH && y >= k.y + 1.0;
         inside && !notch
     })
@@ -122,13 +122,13 @@ mod tests {
     fn layout_is_consistent() {
         assert_eq!(KEYS.len(), 105);
         for (i, a) in KEYS.iter().enumerate() {
-            assert!(a.x >= 0.0 && a.x + a.w <= WIDTH && a.y + a.h <= HEIGHT, "{} fora", a.label);
+            assert!(a.x >= 0.0 && a.x + a.w <= WIDTH && a.y + a.h <= HEIGHT, "{} outside", a.label);
             for b in &KEYS[i + 1..] {
-                assert_ne!(a.id, b.id, "id repetido: {} e {}", a.label, b.label);
+                assert_ne!(a.id, b.id, "duplicate id: {} and {}", a.label, b.label);
                 let overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-                // O Enter ISO e o "~" partilham o retângulo, mas não o L.
+                // The ISO Enter and the "~" share the rectangle, but not the L.
                 let iso = [a.id, b.id].contains(&ISO_ENTER) && [a.id, b.id].contains(&0x02B);
-                assert!(!overlap || iso, "{} sobrepõe {}", a.label, b.label);
+                assert!(!overlap || iso, "{} overlaps {}", a.label, b.label);
             }
         }
     }
@@ -136,12 +136,12 @@ mod tests {
     #[test]
     fn hit_test() {
         assert_eq!(at(3.9, 2.9).map(|k| k.label), Some("E"));
-        assert_eq!(at(5.0, 6.0).map(|k| k.label), Some("Espaço"));
-        // Parte de cima e parte de baixo do Enter ISO; o canto em falta é do "~".
+        assert_eq!(at(5.0, 6.0).map(|k| k.label), Some("Space"));
+        // Top and bottom parts of the ISO Enter; the missing corner belongs to the "~".
         assert_eq!(at(13.6, 2.6).map(|k| k.id), Some(ISO_ENTER));
         assert_eq!(at(14.5, 4.0).map(|k| k.id), Some(ISO_ENTER));
         assert_eq!(at(13.6, 4.0).map(|k| k.id), Some(0x02B));
-        // Espaço entre blocos.
+        // Gap between blocks.
         assert!(at(1.5, 0.5).is_none());
     }
 }

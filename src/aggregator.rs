@@ -1,7 +1,7 @@
-//! Agregação dos eventos em contadores, numa thread própria.
+//! Aggregation of events into counters, on a thread of its own.
 //!
-//! Os hooks só enviam eventos; aqui decide-se o que conta e em que balde de tempo cai.
-//! Tudo o que se acumula fica no `Delta`, que é escrito no SQLite a cada 60 s e ao sair.
+//! The hooks only send events; this is where it is decided what counts and which time bucket it falls in.
+//! Everything accumulated goes into the `Delta`, which is written to SQLite every 60 s and on exit.
 
 use std::collections::HashMap;
 use std::mem;
@@ -24,13 +24,13 @@ pub enum Button {
     X2,
 }
 
-/// Bits de modificadores ativos no momento do key-down.
+/// Bits of the modifiers held at the moment of the key-down.
 pub mod mods {
     pub const CTRL: u8 = 1;
     pub const SHIFT: u8 = 2;
     pub const ALT: u8 = 4;
     pub const WIN: u8 = 8;
-    /// Alt direito. No layout PT escreve caracteres (@, €, {), não faz atalhos.
+    /// Right Alt. On the PT layout it types characters (@, €, {), it does not make shortcuts.
     pub const ALTGR: u8 = 16;
 }
 
@@ -39,35 +39,35 @@ pub enum Event {
     KeyDown { key: u16, vk: u16, repeat: bool, mods: u8 },
     MouseMove { x: i32, y: i32 },
     MouseDown { button: Button, x: i32, y: i32 },
-    /// Delta da roda (vertical ou horizontal); 120 = um "clique" de roda.
+    /// Wheel delta (vertical or horizontal); 120 = one wheel "notch".
     Wheel { delta: i16 },
-    /// A janela em foco mudou para um processo com este PID (0 = nenhuma).
+    /// The focused window changed to a process with this PID (0 = none).
     Foreground { pid: u32 },
 }
 
 pub enum Msg {
     Input(Event),
-    /// Pausa ou retoma: o intervalo até ao próximo input não conta como tempo ativo.
+    /// Pause or resume: the interval until the next input does not count as active time.
     ResetIdle,
-    /// Grava já (a janela vai ler a base de dados) e responde pelo canal.
+    /// Write now (the window is about to read the database) and reply on the channel.
     Flush(Sender<()>),
-    /// Nova lista de exclusão (janela de opções).
+    /// New exclusion list (options window).
     SetExcluded(Vec<String>),
-    /// Apaga as estatísticas (em memória e na base de dados) e responde com o resultado.
+    /// Deletes the statistics (in memory and in the database) and replies with the result.
     DeleteAll(Sender<Result<(), String>>),
     Quit,
 }
 
-/// Tamanho de cada célula do heatmap de cliques, em píxeis físicos.
+/// Size of each cell of the click heatmap, in physical pixels.
 pub const CLICK_BIN_PX: i32 = 16;
 const WHEEL_DELTA: f64 = 120.0;
-/// Pausas maiores do que isto entre dois inputs não contam como tempo ativo.
+/// Gaps longer than this between two inputs do not count as active time.
 const IDLE_GAP_MS: i64 = 120_000;
 const PRINT_EVERY: Duration = Duration::from_secs(5);
 const FLUSH_EVERY: Duration = Duration::from_secs(60);
 
-/// Baldes de tempo de um evento. `minute_ts`/`hour_ts` em Unix time (UTC);
-/// `day` é a data local no formato AAAAMMDD.
+/// Time buckets of an event. `minute_ts`/`hour_ts` in Unix time (UTC);
+/// `day` is the local date in YYYYMMDD format.
 #[derive(Clone, Copy, Debug)]
 pub struct TimeKey {
     pub unix_ms: i64,
@@ -111,7 +111,7 @@ pub struct Activity {
 pub struct MouseHour {
     pub distance_px: f64,
     pub scroll_ticks: f64,
-    /// Indexado por `Button as usize`.
+    /// Indexed by `Button as usize`.
     pub clicks: [u64; 5],
 }
 
@@ -122,7 +122,7 @@ pub struct AppDay {
     pub active_ms: u64,
 }
 
-/// Contadores acumulados desde o último flush.
+/// Counters accumulated since the last flush.
 #[derive(Default)]
 pub struct Delta {
     pub keys: HashMap<(i64, u16), u64>,
@@ -130,7 +130,7 @@ pub struct Delta {
     pub clicks: HashMap<(u32, Button, i32, i32), u64>,
     pub mouse: HashMap<i64, MouseHour>,
     pub activity: HashMap<i64, Activity>,
-    /// dia → executável → contadores.
+    /// day → executable → counters.
     pub apps: HashMap<u32, HashMap<String, AppDay>>,
 }
 
@@ -149,7 +149,7 @@ pub struct Aggregator {
     last_pos: Option<(i32, i32)>,
     last_input_ms: Option<i64>,
     app: String,
-    /// A app em foco está na lista de exclusão: as teclas não contam.
+    /// The focused app is on the exclusion list: its keys do not count.
     excluded: bool,
     excluded_apps: Vec<String>,
     pub delta: Delta,
@@ -174,8 +174,8 @@ impl Aggregator {
         }
 
         self.touch(t);
-        // Qualquer input (incluindo mexer o rato ou fazer scroll) marca o minuto como ativo,
-        // mesmo sem teclas nem cliques: é isso que a vista Atividade conta.
+        // Any input (including moving the mouse or scrolling) marks the minute as active,
+        // even without keys or clicks: that is what the Activity view counts.
         self.delta.activity.entry(t.minute_ts).or_default();
         match ev {
             Event::KeyDown { key, vk, repeat, mods } => {
@@ -200,21 +200,21 @@ impl Aggregator {
         }
     }
 
-    /// Troca a app em foco. O tempo desde o último input até à troca é da app anterior.
+    /// Switches the focused app. The time from the last input until the switch belongs to the previous app.
     pub fn switch_app(&mut self, exe: String, t: TimeKey) {
         self.touch(t);
         self.excluded = self.excluded_apps.contains(&exe);
         self.app = exe;
     }
 
-    /// Troca a lista de exclusão; aplica-se logo à app que está em foco.
+    /// Replaces the exclusion list; it applies right away to the focused app.
     pub fn set_excluded(&mut self, apps: Vec<String>) {
         self.excluded = apps.contains(&self.app);
         self.excluded_apps = apps;
     }
 
-    /// Regista um input: o intervalo desde o anterior conta como tempo ativo da app em
-    /// foco, desde que não seja uma pausa longa.
+    /// Records an input: the interval since the previous one counts as active time for the
+    /// focused app, as long as it is not a long pause.
     fn touch(&mut self, t: TimeKey) {
         if let Some(last) = self.last_input_ms {
             let gap = t.unix_ms - last;
@@ -227,7 +227,7 @@ impl Aggregator {
 
     fn app_day(&mut self, t: TimeKey) -> &mut AppDay {
         let apps = self.delta.apps.entry(t.day).or_default();
-        // Evita clonar o nome em cada evento quando a entrada já existe.
+        // Avoids cloning the name on every event when the entry already exists.
         if !apps.contains_key(&self.app) {
             apps.insert(self.app.clone(), AppDay::default());
         }
@@ -235,7 +235,7 @@ impl Aggregator {
     }
 
     fn key_down(&mut self, key: u16, vk: u16, mods: u8, t: TimeKey) {
-        // Eventos injetados por software podem vir sem scan code.
+        // Software-injected events may arrive without a scan code.
         let key = if key == 0 { keys::key_from_vk(vk) } else { key };
         self.app_day(t).keys += 1;
 
@@ -263,7 +263,7 @@ impl Aggregator {
         self.last_pos = Some((x, y));
     }
 
-    /// Resumo legível do que está no `Delta` (para `--debug`).
+    /// Readable summary of what is in the `Delta` (for `--debug`).
     pub fn summary(&self) -> String {
         let d = &self.delta;
 
@@ -315,14 +315,14 @@ impl Aggregator {
             .collect();
 
         format!(
-            "[desde o último flush] app em foco: {}{}\n\
-             teclas:  {total_keys} (caracteres {chars}, backspace {backspaces})\n\
-             top:     {}\n\
-             atalhos: {}\n\
-             rato:    {:.0} px, scroll {:.1}, cliques E {l} D {r} M {m} X {}, {} células\n\
-             apps:    {}\n",
+            "[since last flush] focused app: {}{}\n\
+             keys:      {total_keys} (characters {chars}, backspace {backspaces})\n\
+             top:       {}\n\
+             shortcuts: {}\n\
+             mouse:     {:.0} px, scroll {:.1}, clicks L {l} R {r} M {m} X {}, {} cells\n\
+             apps:      {}\n",
             self.app,
-            if self.excluded { " (excluída)" } else { "" },
+            if self.excluded { " (excluded)" } else { "" },
             top_keys.join(" · "),
             top_combos.join(" · "),
             mouse.distance_px,
@@ -334,7 +334,7 @@ impl Aggregator {
     }
 }
 
-/// Nome do atalho ("Ctrl+Shift+T") se a tecla foi carregada com Ctrl, Alt ou Win.
+/// Shortcut name ("Ctrl+Shift+T") if the key was pressed with Ctrl, Alt or Win.
 fn shortcut(vk: u16, key: u16, m: u8) -> Option<String> {
     if keys::is_modifier(vk) || m & mods::ALTGR != 0 || m & (mods::CTRL | mods::ALT | mods::WIN) == 0
     {
@@ -356,7 +356,7 @@ fn shortcut(vk: u16, key: u16, m: u8) -> Option<String> {
     Some(s)
 }
 
-/// Escreve o `Delta` e limpa-o. Se falhar, os dados ficam em memória para a próxima vez.
+/// Writes the `Delta` and clears it. On failure, the data stays in memory for next time.
 fn flush(agg: &mut Aggregator, db: &mut Option<Db>, debug: bool) {
     let Some(db) = db else { return };
     if agg.delta.is_empty() {
@@ -367,15 +367,15 @@ fn flush(agg: &mut Aggregator, db: &mut Option<Db>, debug: bool) {
         Ok(()) => {
             mem::take(&mut agg.delta);
             if debug {
-                println!("[flush] gravado em {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+                println!("[flush] written in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
             }
         }
-        Err(e) => eprintln!("[flush] erro ao gravar, fica para a próxima: {e}"),
+        Err(e) => eprintln!("[flush] write error, will retry next time: {e}"),
     }
 }
 
-/// Loop da thread agregadora. Termina com `Msg::Quit` ou quando o canal fecha, depois
-/// de um último flush.
+/// Loop of the aggregator thread. Ends on `Msg::Quit` or when the channel closes, after
+/// a final flush.
 pub fn run(rx: Receiver<Msg>, mut db: Option<Db>, debug: bool) {
     let excluded = db.as_ref().map(Db::excluded_apps).unwrap_or_default();
     let mut agg = Aggregator::new(excluded);
@@ -396,7 +396,7 @@ pub fn run(rx: Receiver<Msg>, mut db: Option<Db>, debug: bool) {
                 mem::take(&mut agg.delta);
                 let result = match db.as_mut() {
                     Some(db) => db.delete_all().map_err(|e| e.to_string()),
-                    None => Err("a base de dados não está aberta".into()),
+                    None => Err("the database is not open".into()),
                 };
                 let _ = ack.send(result);
             }
@@ -475,7 +475,7 @@ mod tests {
         a.apply(down(KEY_C, VK_C, false, 0), T);
         a.apply(down(0x39, keys::VK_SPACE, false, 0), T);
         a.apply(down(0x0E, keys::VK_BACK, false, 0), T);
-        a.apply(down(0x1C, 0x0D, false, 0), T); // Enter não é caráter
+        a.apply(down(0x1C, 0x0D, false, 0), T); // Enter is not a character
         let act = &a.delta.activity[&T.minute_ts];
         assert_eq!((act.keys, act.chars, act.backspaces), (4, 2, 1));
     }
@@ -485,7 +485,7 @@ mod tests {
         let mut a = agg();
         a.apply(down(KEY_C, VK_C, false, mods::CTRL), T);
         a.apply(down(KEY_C, VK_C, false, mods::CTRL | mods::SHIFT), T);
-        // Shift sozinho é escrever, não atalho.
+        // Shift alone is typing, not a shortcut.
         a.apply(down(KEY_C, VK_C, false, mods::SHIFT), T);
         assert_eq!(a.delta.shortcuts[&(0, "Ctrl+C".to_string())], 1);
         assert_eq!(a.delta.shortcuts[&(0, "Ctrl+Shift+C".to_string())], 1);
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn altgr_is_not_a_shortcut() {
         let mut a = agg();
-        // AltGr+2 = @ no layout PT; o Windows reporta Ctrl+Alt+AltGr em baixo.
+        // AltGr+2 = @ on the PT layout; Windows reports Ctrl+Alt+AltGr as held.
         let m = mods::CTRL | mods::ALT | mods::ALTGR;
         a.apply(down(0x03, 0x32, false, m), T);
         assert!(a.delta.shortcuts.is_empty());
@@ -520,7 +520,7 @@ mod tests {
         let m = &a.delta.mouse[&0];
         assert!((m.distance_px - (5.0 + 4.0_f64.hypot(13.0))).abs() < 1e-9);
         assert_eq!(m.clicks[Button::Right as usize], 1);
-        // Coordenadas negativas (monitor à esquerda do principal) arredondam para baixo.
+        // Negative coordinates (monitor to the left of the primary) round down.
         assert_eq!(a.delta.clicks[&(DAY, Button::Right, -1, 1)], 1);
         assert_eq!(a.delta.activity[&T.minute_ts].clicks, 1);
     }
@@ -556,10 +556,10 @@ mod tests {
         a.switch_app("code.exe".into(), at(0));
         a.apply(Event::MouseMove { x: 0, y: 0 }, at(10_000));
         a.apply(Event::MouseMove { x: 1, y: 0 }, at(15_000));
-        // O tempo até à troca é do code.exe; depois disso é do chrome.exe.
+        // The time until the switch belongs to code.exe; after that, to chrome.exe.
         a.switch_app("chrome.exe".into(), at(20_000));
         a.apply(Event::MouseMove { x: 2, y: 0 }, at(21_000));
-        // Pausa maior do que IDLE_GAP_MS: não conta.
+        // Pause longer than IDLE_GAP_MS: does not count.
         a.apply(Event::MouseMove { x: 3, y: 0 }, at(21_000 + IDLE_GAP_MS + 1));
 
         assert_eq!(app(&a, "code.exe").active_ms, 20_000);
@@ -586,7 +586,7 @@ mod tests {
         a.apply(Event::Wheel { delta: 120 }, at(180_000));
         assert_eq!(a.delta.activity.len(), 2);
         assert_eq!(a.delta.activity[&60], Activity::default());
-        // Trocar de app não é input do utilizador.
+        // Switching apps is not user input.
         a.switch_app("code.exe".into(), at(300_000));
         assert_eq!(a.delta.activity.len(), 2);
     }

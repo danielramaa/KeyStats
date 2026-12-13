@@ -1,9 +1,9 @@
-//! Janela principal: botões de vista e período em cima, o visual à esquerda e o painel
-//! Estatística à direita.
+//! Main window: view and period buttons at the top, the visual on the left and the
+//! Statistics panel on the right.
 //!
-//! A janela é criada quando se abre e destruída quando se fecha, para não gastar memória
-//! enquanto a app está só na bandeja. A vista e o período escolhidos mantêm-se entre aberturas.
-//! Tudo corre na thread da UI (a mesma da bandeja), por isso o estado vive em `thread_local`.
+//! The window is created when opened and destroyed when closed, so it uses no memory
+//! while the app is only in the tray. The chosen view and period persist between openings.
+//! Everything runs on the UI thread (the same as the tray), so the state lives in `thread_local`.
 
 mod activity_view;
 mod apps_view;
@@ -68,7 +68,7 @@ const ID_APPS: usize = 113;
 const ID_EXPORT: usize = 114;
 const ID_OPTIONS: usize = 115;
 const REFRESH_TIMER: usize = 1;
-/// Enquanto a janela está aberta, os números atualizam-se sozinhos.
+/// While the window is open, the numbers refresh on their own.
 const REFRESH_MS: u32 = 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,34 +84,34 @@ impl View {
 
     fn label(self) -> &'static str {
         match self {
-            View::Keyboard => "Teclado",
-            View::Mouse => "Rato",
-            View::Activity => "Atividade",
-            View::Apps => "Aplicações",
+            View::Keyboard => "Keyboard",
+            View::Mouse => "Mouse",
+            View::Activity => "Activity",
+            View::Apps => "Applications",
         }
     }
 
-    /// Para nomes de ficheiro (sem acentos nem espaços).
+    /// For file names (no accents or spaces).
     fn slug(self) -> &'static str {
         match self {
-            View::Keyboard => "teclado",
-            View::Mouse => "rato",
-            View::Activity => "atividade",
-            View::Apps => "aplicacoes",
+            View::Keyboard => "keyboard",
+            View::Mouse => "mouse",
+            View::Activity => "activity",
+            View::Apps => "applications",
         }
     }
 
-    /// Vistas com heatmap, onde a escala logarítmica faz sentido.
+    /// Views with a heatmap, where the logarithmic scale makes sense.
     fn has_heatmap(self) -> bool {
         matches!(self, View::Keyboard | View::Mouse)
     }
 }
 
-/// (texto do combo, dias para trás a partir de hoje; `None` = sempre)
+/// (combo text, days back from today; `None` = all time)
 const PERIODS: [(&str, Option<u32>); 4] =
-    [("Hoje", Some(0)), ("7 dias", Some(6)), ("30 dias", Some(29)), ("Sempre", None)];
+    [("Today", Some(0)), ("7 days", Some(6)), ("30 days", Some(29)), ("All time", None)];
 
-/// O que a janela precisa do resto da app.
+/// What the window needs from the rest of the app.
 pub struct Context {
     pub db_path: PathBuf,
     pub tx: Sender<Msg>,
@@ -127,7 +127,7 @@ struct Controls {
     period_label: HWND,
     period: HWND,
     canvas: HWND,
-    /// Lista das aplicações: ocupa o lugar da área do visual na vista Aplicações.
+    /// Applications list: takes the place of the visual area in the Applications view.
     apps_list: HWND,
     panel_title: HWND,
     panel_list: HWND,
@@ -175,32 +175,32 @@ thread_local! {
     static CONTROLS: Cell<Controls> = const { Cell::new(Controls::NONE) };
     static FONT: Cell<HFONT> = const { Cell::new(ptr::null_mut()) };
     static DPI: Cell<u32> = const { Cell::new(96) };
-    /// (pequeno, grande) da janela; destruídos em WM_NCDESTROY.
+    /// (small, big) of the window; destroyed in WM_NCDESTROY.
     static ICONS: Cell<(HICON, HICON)> = const { Cell::new((ptr::null_mut(), ptr::null_mut())) };
-    /// Ligação de leitura, aberta só enquanto a janela existe.
+    /// Read connection, open only while the window exists.
     static DB: RefCell<Option<Db>> = const { RefCell::new(None) };
-    // Mantêm-se entre aberturas da janela.
+    // Kept between openings of the window.
     static VIEW: Cell<View> = const { Cell::new(View::Keyboard) };
     static PERIOD: Cell<usize> = const { Cell::new(0) };
     static LOG_SCALE: Cell<bool> = const { Cell::new(true) };
 }
 
-/// Píxeis a 96 DPI → píxeis ao DPI da janela.
+/// Pixels at 96 DPI → pixels at the window's DPI.
 fn px(v: i32) -> i32 {
     scale(v, DPI.get())
 }
 
-/// Chamado uma vez pela bandeja, na thread da UI.
+/// Called once by the tray, on the UI thread.
 pub fn init(context: Context) {
     CONTEXT.set(Some(context));
 }
 
-/// Janela principal, se estiver aberta (para o `IsDialogMessageW` do loop de mensagens).
+/// Main window, if open (for the message loop's `IsDialogMessageW`).
 pub fn main_window() -> HWND {
     CONTROLS.get().main
 }
 
-/// Abre a janela, ou traz para a frente a que já está aberta.
+/// Opens the window, or brings the one already open to the front.
 pub fn open() {
     let main = main_window();
     unsafe {
@@ -215,8 +215,8 @@ pub fn open() {
         let hinstance = GetModuleHandleW(ptr::null());
         register_classes(hinstance);
         let dpi = GetDpiForSystem();
-        // Grande o suficiente para o teclado ter números dentro das teclas, mas sem passar
-        // de 90 % da área de trabalho.
+        // Big enough for the keyboard to have numbers inside the keys, but no more than
+        // 90 % of the work area.
         let mut work: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
         let width = scale(1240, dpi).min((work.right - work.left) * 9 / 10);
@@ -238,7 +238,7 @@ pub fn open() {
             ptr::null(),
         );
         if hwnd.is_null() {
-            win::message_box("Não foi possível abrir a janela do KeyStats.", true);
+            win::message_box("Could not open the KeyStats window.", true);
             return;
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -247,14 +247,14 @@ pub fn open() {
 }
 
 thread_local! {
-    /// Diálogos modais abertos (guardar, MessageBox). Destruir as janelas a meio de um deles
-    /// crashava a app (o diálogo de guardar corre dentro do WM_COMMAND da janela principal).
+    /// Open modal dialogs (save, MessageBox). Destroying the windows in the middle of one of them
+    /// crashed the app (the save dialog runs inside the main window's WM_COMMAND).
     static MODAL_DEPTH: Cell<u32> = const { Cell::new(0) };
-    /// Pediram para sair com um diálogo aberto: sai quando ele fechar.
+    /// Quit was requested with a dialog open: quit when it closes.
     static QUIT_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Corre um diálogo modal. Se pedirem para sair entretanto, a saída fica para quando fechar.
+/// Runs a modal dialog. If quit is requested meanwhile, it is deferred until the dialog closes.
 fn modal<T>(dialog: impl FnOnce() -> T) -> T {
     MODAL_DEPTH.set(MODAL_DEPTH.get() + 1);
     let result = dialog();
@@ -265,8 +265,8 @@ fn modal<T>(dialog: impl FnOnce() -> T) -> T {
     result
 }
 
-/// A bandeja pergunta antes de sair. `false` se há um diálogo aberto: nesse caso a app sai
-/// sozinha quando ele fechar.
+/// The tray asks before quitting. `false` if a dialog is open: in that case the app quits
+/// on its own when it closes.
 pub fn can_quit_now() -> bool {
     if MODAL_DEPTH.get() > 0 {
         QUIT_PENDING.set(true);
@@ -275,24 +275,24 @@ pub fn can_quit_now() -> bool {
     true
 }
 
-/// Janela de opções, se estiver aberta (para o `IsDialogMessageW` do loop de mensagens).
+/// Options window, if open (for the message loop's `IsDialogMessageW`).
 pub fn options_window() -> HWND {
     options::window()
 }
 
-/// Abre as opções, por cima da janela principal se estiver aberta.
+/// Opens the options, on top of the main window if it is open.
 pub fn open_options() {
     options::open(main_window());
 }
 
-/// Os dados mudaram por fora (ex.: foram apagados): volta a ler se a janela estiver aberta.
+/// The data changed from outside (e.g. it was deleted): re-read if the window is open.
 fn data_changed() {
     if !main_window().is_null() {
         refresh();
     }
 }
 
-/// Fecha a janela se estiver aberta (ao sair da app).
+/// Closes the window if open (when quitting the app).
 pub fn close() {
     let main = main_window();
     if !main.is_null() {
@@ -311,8 +311,8 @@ fn register_classes(hinstance: HINSTANCE) {
 
         let class = win::wide(CLASS);
         let wc = WNDCLASSW {
-            // Redesenha o fundo inteiro ao redimensionar; sem isto ficavam restos dos
-            // controlos nas posições antigas ao encolher a janela.
+            // Redraws the whole background on resize; without this, remnants of the
+            // controls stayed at their old positions when shrinking the window.
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance,
@@ -342,20 +342,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_GETMINMAXINFO => {
             let mmi = unsafe { &mut *(lparam as *mut MINMAXINFO) };
-            // Largura mínima para a barra de cima caber sem sobreposições.
+            // Minimum width for the top bar to fit without overlaps.
             let dpi = DPI.get();
             mmi.ptMinTrackSize = POINT { x: scale(1040, dpi), y: scale(480, dpi) };
             0
         }
         WM_DISPLAYCHANGE => {
-            // Monitor ligado, desligado ou com outra resolução: os contornos mudaram.
+            // Monitor connected, disconnected or at another resolution: the outlines changed.
             if VIEW.get() == View::Mouse {
                 reload();
             }
             0
         }
         WM_DPICHANGED => {
-            // A janela passou para um monitor com outra escala.
+            // The window moved to a monitor with a different scale.
             DPI.set((wparam & 0xFFFF) as u32);
             apply_font();
             let r = unsafe { &*(lparam as *const RECT) };
@@ -399,7 +399,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_NCDESTROY => {
-            // Última mensagem: os ícones já não estão em uso.
+            // Last message: the icons are no longer in use.
             let (small, big) = ICONS.replace((ptr::null_mut(), ptr::null_mut()));
             unsafe {
                 DestroyIcon(small);
@@ -424,13 +424,13 @@ fn on_create(hwnd: HWND) {
 
         let mut c = Controls { main: hwnd, ..Controls::NONE };
         for (i, view) in View::ALL.iter().enumerate() {
-            // O primeiro botão abre o grupo; as setas passam entre eles.
+            // The first button starts the group; the arrows move between them.
             let group = if i == 0 { WS_GROUP } else { 0 };
             let style = WS_TABSTOP | group | (BS_AUTORADIOBUTTON | BS_PUSHLIKE) as u32;
             c.views[i] = child(hwnd, hinstance, "BUTTON", view.label(), style, ID_VIEW_FIRST + i);
         }
-        // Filtro de botões (só na vista Rato).
-        c.buttons_label = child(hwnd, hinstance, "STATIC", "Botões:", SS_RIGHT | SS_CENTERIMAGE, 0);
+        // Button filter (Mouse view only).
+        c.buttons_label = child(hwnd, hinstance, "STATIC", "Buttons:", SS_RIGHT | SS_CENTERIMAGE, 0);
         let combo_style = WS_TABSTOP | WS_GROUP | WS_VSCROLL | CBS_DROPDOWNLIST as u32;
         c.buttons = child(hwnd, hinstance, "COMBOBOX", "", combo_style, ID_BUTTONS);
         for (label, _) in mouse_view::FILTERS {
@@ -440,10 +440,10 @@ fn on_create(hwnd: HWND) {
         SendMessageW(c.buttons, CB_SETCURSEL, mouse_view::filter(), 0);
 
         let check_style = WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX as u32;
-        c.log_scale = child(hwnd, hinstance, "BUTTON", "Escala logarítmica", check_style, ID_LOG_SCALE);
+        c.log_scale = child(hwnd, hinstance, "BUTTON", "Logarithmic scale", check_style, ID_LOG_SCALE);
         let checked = if LOG_SCALE.get() { BST_CHECKED } else { 0 };
         SendMessageW(c.log_scale, BM_SETCHECK, checked as usize, 0);
-        c.period_label = child(hwnd, hinstance, "STATIC", "Período:", SS_RIGHT | SS_CENTERIMAGE, 0);
+        c.period_label = child(hwnd, hinstance, "STATIC", "Period:", SS_RIGHT | SS_CENTERIMAGE, 0);
         c.period = child(hwnd, hinstance, "COMBOBOX", "", combo_style, ID_PERIOD);
         for (label, _) in PERIODS {
             let text = win::wide(label);
@@ -452,14 +452,14 @@ fn on_create(hwnd: HWND) {
         SendMessageW(c.period, CB_SETCURSEL, PERIOD.get(), 0);
 
         c.canvas = canvas::create(hwnd, hinstance);
-        // Título simples em vez de uma moldura (groupbox): a moldura não pinta o interior e
-        // deixava restos ao redimensionar.
-        c.panel_title = child(hwnd, hinstance, "STATIC", "Estatística", SS_CENTERIMAGE, 0);
-        c.panel_list = list::create(hwnd, 0, &[("Métrica", false), ("Valor", true)], false);
+        // Plain title instead of a frame (groupbox): the frame does not paint its interior and
+        // left remnants when resizing.
+        c.panel_title = child(hwnd, hinstance, "STATIC", "Statistics", SS_CENTERIMAGE, 0);
+        c.panel_list = list::create(hwnd, 0, &[("Metric", false), ("Value", true)], false);
         c.apps_list = list::create(hwnd, ID_APPS, &apps_view::COLUMNS, true);
         let button = WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON as u32;
-        c.export = child(hwnd, hinstance, "BUTTON", "Exportar CSV…", button, ID_EXPORT);
-        c.options = child(hwnd, hinstance, "BUTTON", "Opções…", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_OPTIONS);
+        c.export = child(hwnd, hinstance, "BUTTON", "Export CSV…", button, ID_EXPORT);
+        c.options = child(hwnd, hinstance, "BUTTON", "Options…", WS_TABSTOP | BS_PUSHBUTTON as u32, ID_OPTIONS);
 
         let current = View::ALL.iter().position(|v| *v == VIEW.get()).unwrap_or(0);
         SendMessageW(c.views[current], BM_SETCHECK, BST_CHECKED as usize, 0);
@@ -508,8 +508,7 @@ unsafe fn child(parent: HWND, hinstance: HINSTANCE, class: &str, text: &str, sty
     }
 }
 
-/// Fonte de mensagens do sistema (Segoe UI) ao DPI atual, aplicada a todos os controlos.
-/// Fonte de mensagens do sistema (Segoe UI) a este DPI. Quem a cria apaga-a.
+/// System message font (Segoe UI) at this DPI. Whoever creates it deletes it.
 fn message_font(dpi: u32) -> HFONT {
     unsafe {
         let mut ncm: NONCLIENTMETRICSW = std::mem::zeroed();
@@ -549,7 +548,7 @@ fn layout() {
             MoveWindow(*button, margin + i as i32 * (button_w + gap), margin, button_w, bar_h, 1);
         }
 
-        // O combo tem altura fixa (depende da fonte); a altura dada é a da lista aberta.
+        // The combo has a fixed height (depends on the font); the given height is the dropped-down list's.
         let combo_w = s(130);
         let combo_x = w - margin - combo_w;
         let mut combo_rc: RECT = std::mem::zeroed();
@@ -568,14 +567,14 @@ fn layout() {
         let buttons_label_w = s(54);
         MoveWindow(c.buttons_label, buttons_x - gap - buttons_label_w, margin, buttons_label_w, bar_h, 1);
 
-        // Painel de largura fixa à direita; o visual fica com o resto.
+        // Fixed-width panel on the right; the visual gets the rest.
         let top = margin + bar_h + margin;
         let content_h = (h - top - margin).max(0);
         let panel_w = s(300);
         let panel_x = w - margin - panel_w;
         let title_h = s(22);
         MoveWindow(c.panel_title, panel_x, top, panel_w, title_h, 1);
-        // Lista do painel e, por baixo, "Exportar CSV…" e "Opções…" lado a lado.
+        // Panel list and, below it, "Export CSV…" and "Options…" side by side.
         let button_h = s(30);
         let list_h = (content_h - title_h - button_h - gap).max(0);
         MoveWindow(c.panel_list, panel_x, top + title_h, panel_w, list_h, 1);
@@ -610,7 +609,7 @@ fn on_command(id: usize, code: u32) {
             refresh();
         }
     } else if id == ID_EXPORT && code == BN_CLICKED {
-        // Só se lê dentro do empréstimo; o diálogo de guardar abre depois (ver export::prepare).
+        // Only read inside the borrow; the save dialog opens afterwards (see export::prepare).
         let prepared = DB.with_borrow(|db| {
             let (label, days) = PERIODS[PERIOD.get()];
             let start = db.as_ref().and_then(|db| db.period_start(days).ok());
@@ -629,7 +628,7 @@ fn on_command(id: usize, code: u32) {
     }
 }
 
-/// Controlos que só fazem sentido nalgumas vistas.
+/// Controls that only make sense in some views.
 fn update_view_controls() {
     let c = CONTROLS.get();
     let visible = |on: bool| if on { SW_SHOW } else { SW_HIDE };
@@ -643,7 +642,7 @@ fn update_view_controls() {
     }
 }
 
-/// Notificações da lista das aplicações: ordenar pela coluna e mudar a seleção.
+/// Notifications from the applications list: sort by column and selection change.
 fn on_apps_notify(code: u32, lparam: LPARAM) {
     let list = CONTROLS.get().apps_list;
     let nm = unsafe { &*(lparam as *const NMLISTVIEW) };
@@ -663,13 +662,13 @@ fn invalidate_canvas() {
     unsafe { InvalidateRect(CONTROLS.get().canvas, ptr::null(), 0) };
 }
 
-/// Pede um flush ao agregador e volta a ler os dados do período escolhido.
+/// Asks the aggregator for a flush and re-reads the data for the chosen period.
 fn refresh() {
     request_flush();
     reload();
 }
 
-/// Lê da base de dados o que a vista atual precisa e atualiza o painel e o visual.
+/// Reads what the current view needs from the database and updates the panel and the visual.
 fn reload() {
     let groups = DB.with_borrow(|db| {
         let db = db.as_ref()?;
@@ -685,7 +684,7 @@ fn reload() {
     invalidate_canvas();
 }
 
-/// Só o painel, com os dados já lidos (ex.: mudou a tecla selecionada ou o filtro).
+/// Only the panel, with the data already read (e.g. the selected key or the filter changed).
 fn update_panel() {
     let groups = DB.with_borrow(|db| match VIEW.get() {
         View::Keyboard => db.as_ref().map(keyboard_view::panel),
@@ -700,11 +699,11 @@ fn update_panel() {
 
 fn show_groups(groups: Option<Vec<Group>>) {
     let groups = groups.unwrap_or_else(|| {
-        vec![Group { title: "Erro".into(), rows: vec![row("Base de dados indisponível", String::new())] }]
+        vec![Group { title: "Error".into(), rows: vec![row("Database unavailable", String::new())] }]
     });
     let list = CONTROLS.get().panel_list;
     list::set_groups(list, &groups);
-    // A barra de scroll pode ter aparecido ou desaparecido: reajusta as colunas.
+    // The scroll bar may have appeared or disappeared: refit the columns.
     list::fit_columns(list, 0.55);
 }
 
@@ -739,7 +738,7 @@ fn on_canvas_click(x: i32, y: i32) {
     }
 }
 
-/// Os dados mais recentes ainda estão em memória no agregador; espera no máximo 0,5 s.
+/// The latest data is still in the aggregator's memory; waits at most 0.5 s.
 fn request_flush() {
     CONTEXT.with_borrow(|ctx| {
         let Some(ctx) = ctx else { return };

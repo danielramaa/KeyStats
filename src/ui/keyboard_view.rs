@@ -1,5 +1,5 @@
-//! Vista Teclado: heatmap do teclado PT-PT (com legenda e tooltip) e as linhas do painel
-//! (tecla selecionada, resumo, teclas e atalhos mais usados).
+//! Keyboard view: heatmap of the PT-PT keyboard (with legend and tooltip) and the panel rows
+//! (selected key, summary, most used keys and shortcuts).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ use super::{format, heat, px};
 use crate::db::{Db, PeriodStart, Typing};
 use crate::keys;
 
-/// Um minuto conta como "a escrever" com pelo menos 25 caracteres (5 palavras).
+/// A minute counts as "typing" with at least 25 characters (5 words).
 const TYPING_MINUTE_CHARS: i64 = 25;
 const CHARS_PER_WORD: f64 = 5.0;
 const TOP_N: usize = 10;
@@ -26,7 +26,7 @@ const TOP_N: usize = 10;
 #[derive(Default)]
 struct Data {
     start: Option<PeriodStart>,
-    /// Do mais usado para o menos usado.
+    /// From most used to least used.
     ranked: Vec<(u16, i64)>,
     counts: HashMap<u16, i64>,
     total: i64,
@@ -35,7 +35,7 @@ struct Data {
     typing: Typing,
 }
 
-/// Onde o teclado ficou no último desenho, para saber que tecla está debaixo do rato.
+/// Where the keyboard was in the last paint, to know which key is under the mouse.
 #[derive(Clone, Copy)]
 struct Geometry {
     x0: f32,
@@ -47,16 +47,16 @@ thread_local! {
     static DATA: RefCell<Data> = RefCell::new(Data::default());
     static GEOMETRY: Cell<Option<Geometry>> = const { Cell::new(None) };
     static SELECTED: Cell<Option<u16>> = const { Cell::new(None) };
-    /// Tecla debaixo do rato e a posição do rato (para o tooltip).
+    /// Key under the mouse and the mouse position (for the tooltip).
     static HOVER: Cell<Option<(u16, i32, i32)>> = const { Cell::new(None) };
 }
 
-/// Nome curto da tecla: o do desenho do teclado, senão o do Windows.
+/// Short key name: the one from the keyboard drawing, otherwise Windows'.
 pub fn label(key: u16) -> String {
     layout_pt::find(key).map_or_else(|| keys::key_name(key), |k| k.label.to_string())
 }
 
-/// Lê os dados do período e devolve o painel.
+/// Reads the period's data and returns the panel.
 pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     let ranked = db.key_totals(start)?;
     let data = Data {
@@ -72,7 +72,7 @@ pub fn reload(db: &Db, start: PeriodStart) -> rusqlite::Result<Vec<Group>> {
     Ok(panel(db))
 }
 
-/// Linhas do painel com os dados já lidos (ex.: depois de mudar a tecla selecionada).
+/// Panel rows from the data already read (e.g. after the selected key changes).
 pub fn panel(db: &Db) -> Vec<Group> {
     DATA.with_borrow(|d| {
         let mut groups = Vec::new();
@@ -89,13 +89,13 @@ pub fn panel(db: &Db) -> Vec<Group> {
             }
         };
         groups.push(Group {
-            title: "Resumo".into(),
+            title: "Summary".into(),
             rows: vec![
-                row("Teclas", format::int(d.total)),
-                row("Caracteres", format::int(t.chars)),
-                row("WPM médio (a escrever)", wpm(t.typing_chars, t.typing_minutes)),
-                row("WPM de pico (1 min)", wpm(t.peak_chars, (t.peak_chars > 0) as i64)),
-                row("Backspace por caráter", format::percent(t.backspaces, t.chars)),
+                row("Keys", format::int(d.total)),
+                row("Characters", format::int(t.chars)),
+                row("Average WPM (while typing)", wpm(t.typing_chars, t.typing_minutes)),
+                row("Peak WPM (1 min)", wpm(t.peak_chars, (t.peak_chars > 0) as i64)),
+                row("Backspace per character", format::percent(t.backspaces, t.chars)),
             ],
         });
 
@@ -105,16 +105,16 @@ pub fn panel(db: &Db) -> Vec<Group> {
             .take(TOP_N)
             .map(|&(k, n)| row(&label(k), format!("{} · {}", format::int(n), format::percent(n, d.total))))
             .collect();
-        groups.push(Group { title: "Teclas mais usadas".into(), rows: or_none(top_keys) });
+        groups.push(Group { title: "Most used keys".into(), rows: or_none(top_keys) });
 
         let shortcuts = d.shortcuts.iter().map(|(c, n)| row(c, format::int(*n))).collect();
-        groups.push(Group { title: "Atalhos mais usados".into(), rows: or_none(shortcuts) });
+        groups.push(Group { title: "Most used shortcuts".into(), rows: or_none(shortcuts) });
         groups
     })
 }
 
 fn or_none(rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    if rows.is_empty() { vec![row("Nenhum neste período", String::new())] } else { rows }
+    if rows.is_empty() { vec![row("None in this period", String::new())] } else { rows }
 }
 
 fn selected_group(db: &Db, d: &Data, key: u16) -> Group {
@@ -122,20 +122,32 @@ fn selected_group(db: &Db, d: &Data, key: u16) -> Group {
     let rank = d.ranked.iter().position(|(k, _)| *k == key);
     let peak = d.start.and_then(|s| db.key_peak_hour(key, s).ok().flatten());
     Group {
-        title: format!("Tecla selecionada: {}", label(key)),
+        title: format!("Selected key: {}", label(key)),
         rows: vec![
-            row("Contagem", format::int(count)),
-            row("Do total", format::percent(count, d.total)),
-            row("Posição", rank.map_or("—".into(), |r| format!("{}.ª de {}", r + 1, d.ranked.len()))),
+            row("Count", format::int(count)),
+            row("Of total", format::percent(count, d.total)),
+            row("Rank", rank.map_or("—".into(), |r| format!("{} of {}", ordinal(r + 1), d.ranked.len()))),
             row(
-                "Hora com mais uso",
+                "Busiest hour",
                 peak.map_or("—".into(), |(h, _)| format!("{h:02}:00–{:02}:00", (h + 1) % 24)),
             ),
         ],
     }
 }
 
-/// Atualiza a tecla debaixo do rato. Devolve `true` se for preciso redesenhar.
+/// English ordinal: 1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st…
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Updates the key under the mouse. Returns `true` if a repaint is needed.
 pub fn on_mouse_move(x: i32, y: i32) -> bool {
     let hover = key_at(x, y).map(|k| (k, x, y));
     hover != HOVER.replace(hover)
@@ -145,8 +157,8 @@ pub fn on_mouse_leave() -> bool {
     HOVER.replace(None).is_some()
 }
 
-/// Seleciona a tecla clicada; clicar outra vez nela ou fora do teclado limpa a seleção.
-/// Devolve `true` se a seleção mudou.
+/// Selects the clicked key; clicking it again or outside the keyboard clears the selection.
+/// Returns `true` if the selection changed.
 pub fn on_click(x: i32, y: i32) -> bool {
     let key = key_at(x, y);
     let previous = SELECTED.get();
@@ -159,7 +171,7 @@ fn key_at(x: i32, y: i32) -> Option<u16> {
     layout_pt::at((x as f32 - g.x0) / g.unit, (y as f32 - g.y0) / g.unit).map(|k| k.id)
 }
 
-/// Retângulo de uma tecla no ecrã, já com o espaço entre teclas.
+/// Screen rectangle of a key, already including the gap between keys.
 fn key_rect(g: Geometry, k: &Key, gap: f32) -> RECT {
     RECT {
         left: (g.x0 + k.x * g.unit + gap / 2.0).round() as i32,
@@ -169,7 +181,7 @@ fn key_rect(g: Geometry, k: &Key, gap: f32) -> RECT {
     }
 }
 
-/// O L do Enter ISO e o retângulo da parte de cima (onde vai o texto).
+/// The L of the ISO Enter and the rectangle of its top part (where the text goes).
 fn iso_enter_shape(g: Geometry, k: &Key, gap: f32) -> ([POINT; 6], RECT) {
     let r = key_rect(g, k, gap);
     let notch_x = (g.x0 + (k.x + ISO_ENTER_NOTCH) * g.unit + gap / 2.0).round() as i32;
@@ -186,7 +198,7 @@ fn iso_enter_shape(g: Geometry, k: &Key, gap: f32) -> ([POINT; 6], RECT) {
     (points, RECT { bottom: notch_y, ..r })
 }
 
-/// Desenha o teclado, a legenda e o tooltip em `hdc` (o buffer da área do visual).
+/// Paints the keyboard, the legend and the tooltip on `hdc` (the visual area's buffer).
 pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
     let pad = px(16) as f32;
     let legend_h = px(52) as f32;
@@ -214,7 +226,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
 
         let gap = (unit * 0.06).max(2.0);
         let radius = (unit * 0.14) as i32;
-        // Texto só se der para ler: abaixo disto ficam só as cores (e o tooltip).
+        // Text only if it is readable: below this only the colours remain (and the tooltip).
         let show_labels = unit >= px(24) as f32;
         let two_lines = unit >= px(34) as f32;
 
@@ -229,7 +241,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
                 top
             } else {
                 let r = key_rect(g, key, gap);
-                // Com NULL_PEN o preenchimento fica 1 px mais pequeno de cada lado.
+                // With NULL_PEN the fill is 1 px smaller on each side.
                 RoundRect(hdc, r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
                 r
             };
@@ -251,7 +263,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
             }
         }
 
-        // Contornos: a tecla debaixo do rato (fino) e a selecionada (grosso).
+        // Outlines: the key under the mouse (thin) and the selected one (thick).
         SelectObject(hdc, GetStockObject(NULL_BRUSH));
         let hover = HOVER.get().map(|(k, _, _)| k);
         for (key, width, color) in [
@@ -284,7 +296,7 @@ pub fn paint(hdc: HDC, rc: &RECT, ui_font: HFONT, log: bool) {
     });
 }
 
-/// Legenda por baixo do teclado: "Sem uso" e a barra da escala com 3 valores.
+/// Legend below the keyboard: "Unused" and the scale bar with 3 values.
 fn legend(hdc: HDC, g: Geometry, max: i64, log: bool) {
     let x = g.x0.round() as i32;
     let y = (g.y0 + g.unit * HEIGHT).round() as i32 + px(14);
@@ -294,17 +306,17 @@ fn legend(hdc: HDC, g: Geometry, max: i64, log: bool) {
         right: format::int(max),
         log,
     });
-    draw::legend(hdc, x, y, "Sem uso", scale, "Sem teclas registadas neste período");
+    draw::legend(hdc, x, y, "Unused", scale, "No keys recorded in this period");
 }
 
-/// Caixa junto ao rato com o nome da tecla e a contagem.
+/// Box next to the mouse with the key name and the count.
 fn tooltip(hdc: HDC, rc: &RECT, d: &Data) {
     let Some((key, mx, my)) = HOVER.get() else { return };
     let count = d.counts.get(&key).copied().unwrap_or(0);
     let text = if count > 0 {
         format!("{} · {} ({})", label(key), format::int(count), format::percent(count, d.total))
     } else {
-        format!("{} · sem uso", label(key))
+        format!("{} · unused", label(key))
     };
     draw::tooltip(hdc, rc, mx, my, &text);
 }

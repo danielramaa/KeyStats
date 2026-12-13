@@ -1,5 +1,5 @@
-//! Área do visual (à esquerda): uma janela filha desenhada em GDI com double buffering.
-//! Desenha a vista atual e passa o rato (movimento, saída, clique) para a janela principal.
+//! Visual area (on the left): a child window drawn with GDI using double buffering.
+//! Paints the current view and forwards the mouse (move, leave, click) to the main window.
 
 use std::cell::Cell;
 use std::ptr;
@@ -24,7 +24,7 @@ const CLASS: &str = "KeyStatsCanvas";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 thread_local! {
-    /// Já pedimos ao Windows o WM_MOUSELEAVE para esta passagem do rato.
+    /// We already asked Windows for WM_MOUSELEAVE for this pass of the mouse.
     static TRACKING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -63,7 +63,7 @@ pub fn create(parent: HWND, hinstance: HINSTANCE) -> HWND {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        // O fundo é pintado no WM_PAINT, no buffer: apagar aqui só causava piscar.
+        // The background is painted in WM_PAINT, in the buffer: erasing here only caused flicker.
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             paint(hwnd);
@@ -97,7 +97,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-/// Coordenadas do rato de lParam (com sinal, por causa de outros monitores).
+/// Mouse coordinates from lParam (signed, because of other monitors).
 fn point(lparam: LPARAM) -> (i32, i32) {
     ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32)
 }
@@ -111,7 +111,7 @@ fn paint(hwnd: HWND) {
         let (w, h) = (rc.right, rc.bottom);
 
         if w > 0 && h > 0 {
-            // Desenha tudo num bitmap fora do ecrã e copia de uma vez.
+            // Draws everything on an off-screen bitmap and copies it in one go.
             let mem = CreateCompatibleDC(hdc);
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old_bmp = SelectObject(mem, bmp);
@@ -123,7 +123,7 @@ fn paint(hwnd: HWND) {
                 View::Keyboard => keyboard_view::paint(mem, &rc, super::FONT.get(), super::LOG_SCALE.get()),
                 View::Mouse => mouse_view::paint(mem, &rc, super::FONT.get(), super::LOG_SCALE.get()),
                 View::Activity => activity_view::paint(mem, &rc, super::FONT.get()),
-                // A vista Aplicações usa uma lista no lugar desta área (que fica escondida).
+                // The Applications view uses a list in place of this area (which is hidden).
                 View::Apps => {}
             }
             SelectObject(mem, old_font);

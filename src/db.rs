@@ -1,8 +1,8 @@
-//! Persistência em SQLite (modo WAL).
+//! Persistence in SQLite (WAL mode).
 //!
-//! O agregador entrega um `Delta` e tudo é escrito numa só transação, com UPSERTs que somam
-//! aos valores já existentes. Se a escrita falhar, a transação é desfeita e o `Delta` fica
-//! para a próxima tentativa.
+//! The aggregator hands over a `Delta` and everything is written in a single transaction, with
+//! UPSERTs that add to the existing values. If the write fails, the transaction is rolled back
+//! and the `Delta` is kept for the next attempt.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,28 +11,28 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::aggregator::Delta;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
-/// Tempos em Unix time (UTC) truncado à hora/minuto; `day` é a data local AAAAMMDD.
+/// Times in Unix time (UTC) truncated to the hour/minute; `day` is the local date YYYYMMDD.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS key_counts (
     hour_ts  INTEGER NOT NULL,
-    scancode INTEGER NOT NULL,  -- scan code | 0x100 se extended
+    scancode INTEGER NOT NULL,  -- scan code | 0x100 if extended
     count    INTEGER NOT NULL,
     PRIMARY KEY (hour_ts, scancode)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS shortcuts (
     hour_ts INTEGER NOT NULL,
-    combo   TEXT    NOT NULL,   -- ex.: 'Ctrl+Shift+T'
+    combo   TEXT    NOT NULL,   -- e.g. 'Ctrl+Shift+T'
     count   INTEGER NOT NULL,
     PRIMARY KEY (hour_ts, combo)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS click_bins (
     day    INTEGER NOT NULL,
-    button INTEGER NOT NULL,    -- 0 esq, 1 dir, 2 meio, 3 X1, 4 X2
-    bx     INTEGER NOT NULL,    -- célula de 16 px no ecrã virtual
+    button INTEGER NOT NULL,    -- 0 left, 1 right, 2 middle, 3 X1, 4 X2
+    bx     INTEGER NOT NULL,    -- 16 px cell on the virtual screen
     by     INTEGER NOT NULL,
     count  INTEGER NOT NULL,
     PRIMARY KEY (day, button, bx, by)
@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS activity (
 
 CREATE TABLE IF NOT EXISTS app_stats (
     day       INTEGER NOT NULL,
-    exe       TEXT    NOT NULL,   -- só o nome do executável, em minúsculas
+    exe       TEXT    NOT NULL,   -- executable name only, in lowercase
     keys      INTEGER NOT NULL,
     clicks    INTEGER NOT NULL,
     active_ms INTEGER NOT NULL,
@@ -81,15 +81,29 @@ CREATE TABLE IF NOT EXISTS settings (
 ) WITHOUT ROWID;
 ";
 
-/// Gestores de palavras-passe: enquanto estão em foco, as teclas não contam.
+/// Version 2: the placeholder app names were translated to English. Merges the rows stored
+/// under the old Portuguese names into the new ones.
+const MIGRATE_V2: &str = "
+INSERT INTO app_stats (day, exe, keys, clicks, active_ms)
+    SELECT day, CASE exe WHEN '(nenhuma)' THEN '(none)' ELSE '(unknown)' END,
+           keys, clicks, active_ms
+    FROM app_stats WHERE exe IN ('(nenhuma)', '(desconhecida)')
+    ON CONFLICT DO UPDATE SET
+        keys      = keys      + excluded.keys,
+        clicks    = clicks    + excluded.clicks,
+        active_ms = active_ms + excluded.active_ms;
+DELETE FROM app_stats WHERE exe IN ('(nenhuma)', '(desconhecida)');
+";
+
+/// Password managers: while they are focused, keys do not count.
 pub const DEFAULT_EXCLUDED_APPS: &str = "keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe";
 
 pub struct Db {
     conn: Connection,
 }
 
-/// Lista de executáveis escrita por uma pessoa: separada por vírgulas ou linhas, sem
-/// espaços, em minúsculas e sem repetidos.
+/// List of executables typed by a person: separated by commas or lines, without
+/// spaces, in lowercase and without duplicates.
 pub fn parse_app_list(raw: &str) -> Vec<String> {
     let mut apps: Vec<String> = Vec::new();
     for app in raw.split([',', '\n', '\r']).map(|s| s.trim().to_lowercase()) {
@@ -100,44 +114,44 @@ pub fn parse_app_list(raw: &str) -> Vec<String> {
     apps
 }
 
-/// Início de um período: a meia-noite local em Unix time e o dia (AAAAMMDD) correspondente.
-/// `ts = 0, day = 0` é "desde sempre".
+/// Start of a period: local midnight in Unix time and the matching day (YYYYMMDD).
+/// `ts = 0, day = 0` means "all time".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeriodStart {
     pub ts: i64,
     pub day: u32,
 }
 
-/// Escrita num período, a partir da tabela `activity`.
+/// Typing in a period, from the `activity` table.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct Typing {
     pub chars: i64,
     pub backspaces: i64,
-    /// Minutos com pelo menos `min_chars` caracteres (minutos "a escrever").
+    /// Minutes with at least `min_chars` characters ("typing" minutes).
     pub typing_minutes: i64,
-    /// Caracteres escritos nesses minutos.
+    /// Characters typed in those minutes.
     pub typing_chars: i64,
-    /// Máximo de caracteres num só minuto.
+    /// Most characters in a single minute.
     pub peak_chars: i64,
 }
 
-/// Totais do rato num período, a partir de `mouse_stats`.
+/// Mouse totals in a period, from `mouse_stats`.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct MouseTotals {
     pub distance_px: f64,
     pub scroll_ticks: f64,
-    /// Indexado como `Button`: esquerdo, direito, meio, X1, X2.
+    /// Indexed like `Button`: left, right, middle, X1, X2.
     pub clicks: [i64; 5],
 }
 
-/// Uma aplicação num período, a partir de `app_stats`.
+/// One application in a period, from `app_stats`.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct AppTotal {
     pub exe: String,
     pub keys: i64,
     pub clicks: i64,
     pub active_ms: i64,
-    /// Dias (locais) em que esteve em foco.
+    /// (Local) days on which it was focused.
     pub days: i64,
     pub last_day: u32,
 }
@@ -166,22 +180,23 @@ impl Db {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Self> {
-        // journal_mode devolve uma linha, por isso não pode ir num execute.
+        // journal_mode returns a row, so it cannot go in an execute.
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
-        // A janela e o agregador têm ligações próprias: se uma estiver a escrever, a outra
-        // espera em vez de falhar logo.
+        // The window and the aggregator have their own connections: if one is writing, the other
+        // waits instead of failing right away.
         conn.busy_timeout(Duration::from_secs(3))?;
 
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < SCHEMA_VERSION {
-            conn.execute_batch(SCHEMA)?;
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            conn.execute_batch(&format!(
+                "BEGIN; {SCHEMA} {MIGRATE_V2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
         }
         Ok(Self { conn })
     }
 
-    /// Soma o `Delta` à base de dados, numa só transação.
+    /// Adds the `Delta` to the database, in a single transaction.
     pub fn write(&mut self, d: &Delta) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         {
@@ -262,12 +277,12 @@ impl Db {
         tx.commit()
     }
 
-    /// `Some(0)` é hoje, `Some(6)` são os últimos 7 dias (incluindo hoje), `None` é sempre.
+    /// `Some(0)` is today, `Some(6)` is the last 7 days (including today), `None` is all time.
     pub fn period_start(&self, days_back: Option<u32>) -> rusqlite::Result<PeriodStart> {
         let Some(n) = days_back else {
             return Ok(PeriodStart { ts: 0, day: 0 });
         };
-        // O SQLite converte com o fuso horário do Windows, incluindo a hora de verão.
+        // SQLite converts using the Windows time zone, including daylight saving time.
         self.conn.query_row(
             "SELECT CAST(strftime('%s', 'now', 'localtime', 'start of day', ?1, 'utc') AS INTEGER),
                     CAST(strftime('%Y%m%d', 'now', 'localtime', 'start of day', ?1) AS INTEGER)",
@@ -276,7 +291,7 @@ impl Db {
         )
     }
 
-    /// Total por tecla, do mais usado para o menos usado.
+    /// Total per key, from most used to least used.
     pub fn key_totals(&self, p: PeriodStart) -> rusqlite::Result<Vec<(u16, i64)>> {
         let mut st = self.conn.prepare_cached(
             "SELECT scancode, SUM(count) AS n FROM key_counts WHERE hour_ts >= ?1
@@ -313,7 +328,7 @@ impl Db {
         )
     }
 
-    /// Hora do dia (local, 0–23) em que esta tecla foi mais usada, e quantas vezes.
+    /// Hour of the day (local, 0–23) in which this key was used the most, and how many times.
     pub fn key_peak_hour(&self, key: u16, p: PeriodStart) -> rusqlite::Result<Option<(u32, i64)>> {
         self.conn
             .query_row(
@@ -327,7 +342,7 @@ impl Db {
             .optional()
     }
 
-    /// Cliques por célula de 16 px: (botão, bx, by, contagem).
+    /// Clicks per 16 px cell: (button, bx, by, count).
     pub fn click_bins(&self, p: PeriodStart) -> rusqlite::Result<Vec<(u8, i32, i32, i64)>> {
         let mut st = self.conn.prepare_cached(
             "SELECT button, bx, by, SUM(count) FROM click_bins WHERE day >= ?1
@@ -353,7 +368,7 @@ impl Db {
         )
     }
 
-    /// Minutos ativos por (dia da semana local, hora local), com 0 = segunda-feira.
+    /// Active minutes per (local weekday, local hour), with 0 = Monday.
     pub fn activity_grid(&self, p: PeriodStart) -> rusqlite::Result<Vec<(usize, usize, i64)>> {
         let mut st = self.conn.prepare_cached(
             "SELECT (CAST(strftime('%w', minute_ts, 'unixepoch', 'localtime') AS INTEGER) + 6) % 7 AS wd,
@@ -367,7 +382,7 @@ impl Db {
         .collect()
     }
 
-    /// Cada minuto ativo (por ordem) e o dia local (AAAAMMDD) a que pertence.
+    /// Each active minute (in order) and the local day (YYYYMMDD) it belongs to.
     pub fn activity_minutes(&self, p: PeriodStart) -> rusqlite::Result<Vec<(i64, u32)>> {
         let mut st = self.conn.prepare_cached(
             "SELECT minute_ts, CAST(strftime('%Y%m%d', minute_ts, 'unixepoch', 'localtime') AS INTEGER)
@@ -376,7 +391,7 @@ impl Db {
         st.query_map([p.ts], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
     }
 
-    /// Minutos ativos por dia local ("AAAA-MM-DD") e hora local, por ordem (para exportar).
+    /// Active minutes per local day ("YYYY-MM-DD") and local hour, in order (for export).
     pub fn activity_by_day_hour(&self, p: PeriodStart) -> rusqlite::Result<Vec<(String, u32, i64)>> {
         let mut st = self.conn.prepare_cached(
             "SELECT strftime('%Y-%m-%d', minute_ts, 'unixepoch', 'localtime') AS d,
@@ -387,7 +402,7 @@ impl Db {
         st.query_map([p.ts], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
     }
 
-    /// Tempo ativo (pausas ≤ 2 min entre inputs) desde o dia do período.
+    /// Active time (gaps ≤ 2 min between inputs) since the period's day.
     pub fn active_ms(&self, p: PeriodStart) -> rusqlite::Result<i64> {
         self.conn.query_row(
             "SELECT COALESCE(SUM(active_ms), 0) FROM app_stats WHERE day >= ?1",
@@ -396,7 +411,7 @@ impl Db {
         )
     }
 
-    /// Totais por aplicação (a chave primária é (dia, exe), por isso `COUNT(*)` são os dias).
+    /// Totals per application (the primary key is (day, exe), so `COUNT(*)` is the number of days).
     pub fn app_totals(&self, p: PeriodStart) -> rusqlite::Result<Vec<AppTotal>> {
         let mut st = self.conn.prepare_cached(
             "SELECT exe, SUM(keys), SUM(clicks), SUM(active_ms), COUNT(*), MAX(day)
@@ -415,7 +430,7 @@ impl Db {
         .collect()
     }
 
-    /// Dia (AAAAMMDD) com mais tempo ativo nesta aplicação.
+    /// Day (YYYYMMDD) with the most active time in this application.
     pub fn app_best_day(&self, exe: &str, p: PeriodStart) -> rusqlite::Result<Option<(u32, i64)>> {
         self.conn
             .query_row(
@@ -427,7 +442,7 @@ impl Db {
             .optional()
     }
 
-    /// Formata um Unix time na hora local com o `strftime` do SQLite (ex.: "%H:%M").
+    /// Formats a Unix time in local time with SQLite's `strftime` (e.g. "%H:%M").
     pub fn local_time(&self, ts: i64, format: &str) -> rusqlite::Result<String> {
         self.conn.query_row("SELECT strftime(?2, ?1, 'unixepoch', 'localtime')", params![ts, format], |r| {
             r.get(0)
@@ -449,7 +464,7 @@ impl Db {
         Ok(())
     }
 
-    /// Lista de executáveis excluídos (setting `excluded_apps`, separada por vírgulas).
+    /// List of excluded executables (setting `excluded_apps`, comma-separated).
     pub fn excluded_apps(&self) -> Vec<String> {
         let raw = self
             .setting("excluded_apps")
@@ -463,7 +478,7 @@ impl Db {
         self.set_setting("excluded_apps", &apps.join(","))
     }
 
-    /// Contar também input gerado por software (setting `count_injected`).
+    /// Also count software-generated input (setting `count_injected`).
     pub fn count_injected(&self) -> bool {
         self.setting("count_injected").ok().flatten().as_deref() == Some("1")
     }
@@ -472,7 +487,7 @@ impl Db {
         self.set_setting("count_injected", if on { "1" } else { "0" })
     }
 
-    /// Apaga todas as estatísticas (as definições ficam) e devolve o espaço ao disco.
+    /// Deletes all statistics (settings are kept) and returns the space to the disk.
     pub fn delete_all(&mut self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
             "BEGIN;
@@ -542,7 +557,7 @@ mod tests {
         db.set_setting("excluded_apps", " Foo.EXE, ,bar.exe ").unwrap();
         assert_eq!(db.excluded_apps(), vec!["foo.exe", "bar.exe"]);
 
-        // Uma lista vazia guardada fica vazia (não volta à lista por omissão).
+        // A saved empty list stays empty (it does not revert to the default list).
         db.set_excluded_apps(&[]).unwrap();
         assert!(db.excluded_apps().is_empty());
     }
@@ -580,7 +595,7 @@ mod tests {
         assert_eq!(db.typing(all, 0).unwrap().chars, 6);
         assert_eq!(db.active_ms(all).unwrap(), 1500);
 
-        // Um período que começa depois dos dados não tem nada.
+        // A period that starts after the data has nothing.
         let later = PeriodStart { ts: 7200, day: 20261207 };
         assert!(db.key_totals(later).unwrap().is_empty());
         assert_eq!(db.typing(later, 0).unwrap(), Typing::default());
@@ -599,7 +614,7 @@ mod tests {
         db.write(&d).unwrap();
         let all = PeriodStart { ts: 0, day: 0 };
 
-        // C: 5 + 4 = 9, Espaço: 2.
+        // C: 5 + 4 = 9, Space: 2.
         assert_eq!(db.key_totals(all).unwrap(), vec![(0x2E, 9), (0x39, 2)]);
         assert_eq!(db.key_totals(PeriodStart { ts: 7200, day: 0 }).unwrap(), vec![(0x2E, 4)]);
         assert_eq!(
@@ -608,12 +623,12 @@ mod tests {
         );
         assert_eq!(db.top_shortcuts(all, 1).unwrap().len(), 1);
 
-        // Só o minuto com 35 caracteres conta como "a escrever" (limite 25).
+        // Only the minute with 35 characters counts as "typing" (threshold 25).
         let t = db.typing(all, 25).unwrap();
         assert_eq!((t.chars, t.backspaces), (41, 3));
         assert_eq!((t.typing_minutes, t.typing_chars, t.peak_chars), (1, 35, 35));
 
-        // O C tem 5 na hora 3600 e 4 na hora 7200: a hora com mais uso é a primeira.
+        // C has 5 in hour 3600 and 4 in hour 7200: the busiest hour is the first one.
         let (_, n) = db.key_peak_hour(0x2E, all).unwrap().unwrap();
         assert_eq!(n, 5);
         assert_eq!(db.key_peak_hour(0x01, all).unwrap(), None);
@@ -630,7 +645,7 @@ mod tests {
         let all = PeriodStart { ts: 0, day: 0 };
         let mut bins = db.click_bins(all).unwrap();
         bins.sort();
-        // O mesmo botão e célula em dias diferentes soma-se.
+        // The same button and cell on different days add up.
         assert_eq!(bins, vec![(0, 10, 5, 9), (1, -1, 1, 3)]);
         assert_eq!(db.click_bins(PeriodStart { ts: 0, day: 20261206 }).unwrap().len(), 2);
 
@@ -656,7 +671,7 @@ mod tests {
         let minutes = db.activity_minutes(all).unwrap();
         assert_eq!(minutes.len(), 5);
         assert!(minutes.windows(2).all(|w| w[0].0 < w[1].0));
-        // O último minuto é 3 dias depois do primeiro.
+        // The last minute is 3 days after the first.
         assert!(minutes[4].1 > minutes[0].1);
 
         assert_eq!(db.active_ms(all).unwrap(), 9000);
@@ -682,7 +697,7 @@ mod tests {
         let from_2nd = PeriodStart { ts: 0, day: 20261202 };
         assert_eq!(db.app_totals(from_2nd).unwrap().iter().find(|a| a.exe == "code.exe").unwrap().days, 1);
         assert_eq!(db.app_best_day("code.exe", PeriodStart { ts: 0, day: 0 }).unwrap(), Some((20261202, 120_000)));
-        assert_eq!(db.app_best_day("nada.exe", from_2nd).unwrap(), None);
+        assert_eq!(db.app_best_day("nothing.exe", from_2nd).unwrap(), None);
     }
 
     #[test]
@@ -692,12 +707,30 @@ mod tests {
         let today = db.period_start(Some(0)).unwrap();
         assert_eq!(today.day, now.day);
         let since = now.unix_ms / 1000 - today.ts;
-        assert!((0..=25 * 3600).contains(&since), "meia-noite há {since} s");
+        assert!((0..=25 * 3600).contains(&since), "midnight was {since} s ago");
 
         let week = db.period_start(Some(6)).unwrap();
         assert!(week.day < today.day);
         assert!((6 * 86400 - 3600..=6 * 86400 + 3600).contains(&(today.ts - week.ts)));
         assert_eq!(db.period_start(None).unwrap(), PeriodStart { ts: 0, day: 0 });
+    }
+
+    #[test]
+    fn migrate_v2_renames_placeholder_apps() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut d = Delta::default();
+        let app = |active_ms| AppDay { keys: 1, clicks: 2, active_ms };
+        d.apps.entry(20261201).or_default().insert("(nenhuma)".into(), app(1_000));
+        d.apps.entry(20261201).or_default().insert("(none)".into(), app(500));
+        d.apps.entry(20261202).or_default().insert("(desconhecida)".into(), app(3_000));
+        d.apps.entry(20261202).or_default().insert("code.exe".into(), app(7_000));
+        db.write(&d).unwrap();
+        db.conn.execute_batch(MIGRATE_V2).unwrap();
+
+        let mut apps = db.app_totals(PeriodStart { ts: 0, day: 0 }).unwrap();
+        apps.sort_by(|a, b| a.exe.cmp(&b.exe));
+        let got: Vec<_> = apps.iter().map(|a| (a.exe.as_str(), a.keys, a.active_ms)).collect();
+        assert_eq!(got, vec![("(none)", 2, 1_500), ("(unknown)", 1, 3_000), ("code.exe", 1, 7_000)]);
     }
 
     #[test]
