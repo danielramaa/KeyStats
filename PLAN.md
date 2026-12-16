@@ -175,6 +175,7 @@ KeyStats/
     icon.rs             → icon drawn in code (blue / grey when paused) and the .exe's .ico
     win.rs              → Win32 utilities (UTF-16 strings, MessageBox, single instance)
     update.rs           → updates from GitHub Releases (WinHTTP, SHA-256, swapping the .exe)
+    shortcut.rs         → "KeyStats" shortcut in the Start menu (IShellLinkW through COM)
     json.rs             → minimal JSON parser for the GitHub API answer
     ui/
       mod.rs            → main window: view buttons, period, layout, DPI, refresh
@@ -463,6 +464,21 @@ are given in English: the interface was in Portuguese until phase 10.
 - 63 tests (+ JSON, versions, release parsing, SHA-256, URLs, version resources, setting).
 - **Verified:** release build; a real call to the GitHub API over WinHTTP works (it answers 404
   while the repository is private). Still to test: a full update from a published release.
+
+### Phase 12 — Start menu shortcut ✅
+- Downloading the `.exe` left the app out of Windows search. On start, `shortcut.rs` writes
+  `KeyStats.lnk` in the user's Start menu programs folder (`FOLDERID_Programs`), pointing at the
+  running `.exe`, with its folder as the working directory.
+- The path it was made for is kept in the `shortcut_for` setting: it is only written again when
+  the `.exe` is somewhere new (first run or moved). A shortcut the person deleted stays deleted,
+  and updates (same path) never touch it. Not in development builds or with `--db`.
+- windows-sys has no COM interfaces, so `IShellLinkW` (`SetPath`, `SetWorkingDirectory`,
+  `SetDescription`) and `IPersistFile::Save` are called through their vtables. COM is set up on
+  a short-lived thread of its own, so the UI thread is left as it was.
+- Version 0.2.2.
+- 66 tests (+ the programs folder, a real shortcut checked byte by byte, the setting).
+- **Verified:** a shortcut written by the test, read back by the Windows shell, has the right
+  target, working directory and description.
 
 ## Ideas for later
 

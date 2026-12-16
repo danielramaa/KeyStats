@@ -32,6 +32,10 @@ content. For applications it stores only the `.exe` name.
 3. Open it. A blue keyboard icon appears in the tray (on Windows 11 it may be hidden behind
    the ^ arrow; drag it onto the taskbar to always see it).
 
+On its first start KeyStats adds a **KeyStats** shortcut to the Start menu, so you can find it
+with Windows search. If you move the `.exe`, the shortcut is fixed on the next start. If you
+delete the shortcut, it is not created again (unless the `.exe` moves).
+
 In the tray:
 
 - **left click** opens the window;
