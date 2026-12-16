@@ -86,6 +86,11 @@ Changes apply immediately, without restarting.
 The file uses `;` and a decimal comma, in UTF-8 with a BOM, so it opens directly in Excel with
 Portuguese regional settings.
 
+## Contributing
+
+The rules for changes (versions, releases, language and formats, tests, privacy) are in
+[AGENTS.md](AGENTS.md). They apply to people and AI agents alike.
+
 ## Building
 
 Requirements:
