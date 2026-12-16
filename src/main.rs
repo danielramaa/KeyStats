@@ -19,6 +19,7 @@ mod hooks;
 mod icon;
 mod json;
 mod keys;
+mod shortcut;
 mod tray;
 mod ui;
 mod update;
@@ -139,6 +140,14 @@ fn main() {
 
     // The command-line option or the saved setting (options window).
     let count_injected = args.count_injected || db.as_ref().is_some_and(Db::count_injected);
+    // A "KeyStats" shortcut in the Start menu, so Windows search finds the app. Not for
+    // development builds or test databases, which would point it at the wrong .exe.
+    if !cfg!(debug_assertions)
+        && !args.custom_db
+        && let Some(db) = &db
+    {
+        shortcut::ensure(db);
+    }
     // Development builds and test databases never replace their own .exe on their own.
     let check_updates = !cfg!(debug_assertions)
         && !args.custom_db
